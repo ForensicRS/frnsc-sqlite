@@ -5,4 +5,5 @@
 //! `src/common/<name>.rs` + `src/parser.rs` pattern.
 
 pub mod browser_history;
+pub mod firefox;
 pub mod parser;
