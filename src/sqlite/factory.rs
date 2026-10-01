@@ -126,11 +126,16 @@ impl FormatFactory for SqliteWalSetFactory {
             ("-shm", FileSetRole::Sidecar),
         ];
         // Determinism is the caller's job, not the filesystem's.
-        let mut names: Vec<String> =
-            ctx.siblings()?.into_iter().filter_map(|e| e.file_name().map(str::to_string)).collect();
+        let mut names: Vec<String> = ctx
+            .siblings()?
+            .into_iter()
+            .filter_map(|e| e.file_name().map(str::to_string))
+            .collect();
         names.sort();
         for name in names {
-            let Some((_, role)) = companions.iter().find(|(suffix, _)| name == format!("{primary_name}{suffix}"))
+            let Some((_, role)) = companions
+                .iter()
+                .find(|(suffix, _)| name == format!("{primary_name}{suffix}"))
             else {
                 continue;
             };
