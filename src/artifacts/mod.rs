@@ -4,6 +4,7 @@
 //! pipeline adapter, following `frnsc-amcache`'s
 //! `src/common/<name>.rs` + `src/parser.rs` pattern.
 
+pub mod activities_cache;
 pub mod browser_history;
 mod discovery;
 pub mod firefox;

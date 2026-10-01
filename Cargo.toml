@@ -14,3 +14,4 @@ exclude = ["/artifacts"]
 
 [dependencies]
 forensic-rs = "0.14"
+serde_json = "1"

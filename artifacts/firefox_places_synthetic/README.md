@@ -2,7 +2,7 @@
 
 `places.sqlite` is a synthetic Firefox history database (24 KiB), written by Python's stdlib
 `sqlite3` from `forensic-testenv/generators/firefox_places.py`, the same bytes registered there as
-`sqlite-firefox-places-synthetic` (sha256 `4bbed167...`). It holds the `moz_places`,
+`sqlite-firefox-places-synthetic` (sha256 `647c1d2b...`). It holds the `moz_places`,
 `moz_historyvisits`, `moz_anno_attributes` and `moz_annos` subset Firefox writes:
 
 - 4 places: one bookmarked and never visited (NULL `title` and `last_visit_date`), one with an
