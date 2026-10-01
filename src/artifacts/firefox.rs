@@ -17,19 +17,19 @@ use forensic_rs::err::ForensicResult;
 use forensic_rs::prelude::*;
 use forensic_rs::traits::db::{ForensicDb, ForensicRows};
 
+use crate::artifacts::discovery::{discover, is_database, unreplayed_wal};
 use crate::sqlite::db::SqliteDb;
 
 /// The ForensicArtifacts definition of `places.sqlite`, which this parser reads.
 pub const DEFINITION: &str = "FirefoxHistory";
+
+const WHO: &str = "FirefoxHistoryParserFactory";
 
 /// `places.sqlite` under a Windows user profile, for a run with no artifact catalog.
 const PLACES_GLOBS: [&str; 2] = [
     "Users/*/AppData/Roaming/Mozilla/Firefox/Profiles/*/places.sqlite",
     "Users/*/AppData/Local/Mozilla/Firefox/Profiles/*/places.sqlite",
 ];
-
-/// What every SQLite 3 database file starts with.
-const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 /// The tables and columns this parser reads; a namesake without them is not Firefox's.
 fn places_schema() -> SchemaFingerprint {
@@ -237,63 +237,6 @@ pub fn read_downloads(db: &dyn ForensicDb) -> ForensicResult<Vec<Download>> {
     Ok(downloads.into_values().collect())
 }
 
-/// Every `places.sqlite` of this run, with how each was found and the user it belongs to, plus
-/// the problems met while looking.
-struct Discovered {
-    files: Vec<(FPathBuf, FoundBy, Option<String>, bool)>,
-    errors: Vec<ForensicError>,
-}
-
-fn discover(ctx: &ParseContext<'_>, fs: &dyn FileSystem) -> ForensicResult<Discovered> {
-    let has_definition = ctx
-        .sources()
-        .catalog()
-        .is_some_and(|catalog| catalog.get(DEFINITION).is_some());
-    if !has_definition {
-        let mut found = Vec::new();
-        for pattern in PLACES_GLOBS {
-            found.extend(fs.glob(pattern)?);
-        }
-        found.sort();
-        found.dedup();
-        return Ok(Discovered {
-            files: found.into_iter().map(|p| (p, FoundBy::Location, None, false)).collect(),
-            errors: Vec::new(),
-        });
-    }
-    let located = ctx.locate_artifact_files(&[DEFINITION])?;
-    let mut errors = located.errors;
-    errors.extend(located.unresolved.into_iter().map(|u| {
-        ForensicError::other(
-            "catalog",
-            format!("{DEFINITION}: source {:?} was not searched: {}", u.source, u.reason),
-        )
-    }));
-    let files = located
-        .files
-        .into_iter()
-        // The definition also names the WAL, which isn't a database (see `open`).
-        .filter(|f| {
-            !f.path
-                .as_path()
-                .file_name()
-                .is_some_and(|n| n.to_ascii_lowercase().ends_with("-wal"))
-        })
-        .map(|f| (f.path, f.found_by, f.sid, true))
-        .collect();
-    Ok(Discovered { files, errors })
-}
-
-/// Whether `file` starts with the SQLite 3 header.
-fn has_sqlite_header(mut file: Box<dyn VirtualFile>) -> std::io::Result<bool> {
-    let mut magic = [0u8; 16];
-    match std::io::Read::read_exact(&mut file, &mut magic) {
-        Ok(()) => Ok(&magic == SQLITE_MAGIC),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 /// [`ArtifactParserFactory`] emitting one [`ForensicData`] per visit, place and download of
 /// every Firefox profile's `places.sqlite`.
 ///
@@ -347,33 +290,25 @@ impl ArtifactParserFactory for FirefoxHistoryParserFactory {
                 CompactString::const_new("FirefoxHistoryParserFactory"),
             )
         })?;
-        let discovered = discover(ctx, fs.as_ref())?;
+        let discovered = discover(ctx, fs.as_ref(), &[DEFINITION], &PLACES_GLOBS, &["-wal"], WHO)?;
         let schema = places_schema();
         let host = ctx.host().to_string();
         let acquisition = ctx.acquisition();
         let mut out: Vec<ForensicResult<ForensicData>> = discovered.errors.into_iter().map(Err).collect();
-        for (path, found_by, sid, by_catalog) in discovered.files {
+        for found in discovered.files {
             if ctx.is_cancelled() {
                 break;
             }
-            let path_str = path.to_string();
-            if found_by == FoundBy::FileName {
-                match fs
-                    .open(path.as_path())
-                    .and_then(|f| has_sqlite_header(f).map_err(ForensicError::from))
-                {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        forensic_rs::debug!("FirefoxHistoryParserFactory: '{path_str}' isn't SQLite, skipping");
-                        continue;
-                    }
-                    Err(e) => {
-                        out.push(Err(e.with_path(path_str)));
-                        continue;
-                    }
+            match is_database(fs.as_ref(), &found, WHO) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    out.push(Err(e));
+                    continue;
                 }
             }
-            let db = match fs.open(path.as_path()).and_then(SqliteDb::from_virtual_file) {
+            let path_str = found.path.to_string();
+            let db = match fs.open(found.path.as_path()).and_then(SqliteDb::from_virtual_file) {
                 Ok(db) => db,
                 Err(e) => {
                     out.push(Err(e.with_path(path_str)));
@@ -383,9 +318,7 @@ impl ArtifactParserFactory for FirefoxHistoryParserFactory {
             match schema.matches(&db) {
                 Ok(true) => {}
                 Ok(false) => {
-                    forensic_rs::debug!(
-                        "FirefoxHistoryParserFactory: '{path_str}' isn't a Firefox places database, skipping"
-                    );
+                    forensic_rs::debug!("{WHO}: '{path_str}' isn't a Firefox places database, skipping");
                     continue;
                 }
                 Err(e) => {
@@ -393,27 +326,14 @@ impl ArtifactParserFactory for FirefoxHistoryParserFactory {
                     continue;
                 }
             }
-            let wal = FPathBuf::from(format!("{path_str}-wal"));
-            match fs.metadata(wal.as_path()) {
-                Ok(meta) if meta.size > 0 => out.push(Err(ForensicError::other(
-                    "FirefoxHistoryParserFactory",
-                    format!(
-                        "{wal}: {} byte(s) of write-ahead log not replayed; the newest history \
-                         in it is not read",
-                        meta.size
-                    ),
-                ))),
-                Ok(_) => {}
-                Err(e) if e.is_path_not_found() => {}
-                Err(e) => out.push(Err(e.with_path(wal.to_string()))),
-            }
+            out.extend(unreplayed_wal(fs.as_ref(), &path_str, WHO).map(Err));
             let source = ctx.register_source(SourceKey::Path(path_str.clone()));
             let context = RecordContext {
                 host: &host,
                 path: &path_str,
-                sid: sid.as_deref(),
-                found_by,
-                definition: by_catalog.then_some(DEFINITION),
+                sid: found.sid.as_deref(),
+                found_by: found.found_by,
+                definition: found.definition,
             };
             let mint = || source.mint(acquisition, Recovery::Allocated);
             let places = match read_places(&db) {

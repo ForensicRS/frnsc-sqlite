@@ -1,7 +1,10 @@
 use forensic_rs::prelude::*;
 
 use crate::artifacts::browser_history::{UrlRecord, VisitRecord, read_urls, read_visits};
+use crate::artifacts::discovery::{discover, is_database};
 use crate::sqlite::db::SqliteDb;
+
+const WHO: &str = "BrowserHistoryParserFactory";
 
 /// The ForensicArtifacts definitions of Chromium-family history databases this parser reads,
 /// sorted. `BraveBrowserHistoryDatabaseFile` and `VivaldiBrowserHistoryDatabaseFile` are local
@@ -12,9 +15,6 @@ pub const DEFINITIONS: &[&str] = &[
     "ChromiumBasedBrowsersHistoryDatabaseFile",
     "VivaldiBrowserHistoryDatabaseFile",
 ];
-
-/// What every SQLite 3 database file starts with.
-const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 /// Glob patterns (forward-slash, per `forensic_rs::core::fs::glob`'s
 /// convention -- see its own doc comment) for known Chromium-family
@@ -114,85 +114,6 @@ impl BrowserHistoryParserFactory {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// Every history database of this run: through the catalog when it knows
-    /// any of [`DEFINITIONS`], else with [`HISTORY_GLOBS`].
-    fn discover(ctx: &ParseContext<'_>) -> ForensicResult<Discovered> {
-        let fs = ctx.vfs().ok_or_else(|| {
-            ForensicError::missing_data(
-                "FileSystem source required",
-                CompactString::const_new("BrowserHistoryParserFactory"),
-            )
-        })?;
-        let known: Vec<&str> = ctx
-            .sources()
-            .catalog()
-            .map(|catalog| {
-                DEFINITIONS
-                    .iter()
-                    .copied()
-                    .filter(|d| catalog.get(d).is_some())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if known.is_empty() {
-            let mut found = Vec::new();
-            for pattern in HISTORY_GLOBS {
-                found.extend(fs.glob(pattern)?);
-            }
-            found.sort();
-            found.dedup();
-            return Ok(Discovered {
-                files: found.into_iter().map(|path| (path, FoundBy::Location, None)).collect(),
-                errors: Vec::new(),
-            });
-        }
-        let located = ctx.locate_artifact_files(&known)?;
-        let mut errors = located.errors;
-        errors.extend(located.unresolved.into_iter().map(|u| {
-            ForensicError::other(
-                "catalog",
-                format!("{}: source {:?} was not searched: {}", u.artifact, u.source, u.reason),
-            )
-        }));
-        for note in &located.notes {
-            forensic_rs::debug!("BrowserHistoryParserFactory: {note}");
-        }
-        let files = located
-            .files
-            .into_iter()
-            // The definitions also name each database's rollback journal, which isn't a database.
-            .filter(|f| {
-                !f.path
-                    .as_path()
-                    .file_name()
-                    .is_some_and(|n| n.to_ascii_lowercase().ends_with("-journal"))
-            })
-            .filter_map(|f| {
-                let definition = DEFINITIONS.iter().copied().find(|d| *d == &*f.definition)?;
-                Some((f.path, f.found_by, Some(definition)))
-            })
-            .collect();
-        Ok(Discovered { files, errors })
-    }
-}
-
-/// The history databases of one run, sorted by path: each with how it was found and the
-/// definition that named it (none without a catalog), plus the problems met while looking.
-struct Discovered {
-    files: Vec<(FPathBuf, FoundBy, Option<&'static str>)>,
-    errors: Vec<ForensicError>,
-}
-
-/// Whether `file` starts with the SQLite 3 header. Only a database found by name alone is
-/// sniffed: one at a definition's location that isn't SQLite is reported, not skipped.
-fn has_sqlite_header(mut file: Box<dyn VirtualFile>) -> std::io::Result<bool> {
-    let mut magic = [0u8; 16];
-    match std::io::Read::read_exact(&mut file, &mut magic) {
-        Ok(()) => Ok(&magic == SQLITE_MAGIC),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(e) => Err(e),
-    }
 }
 
 impl ArtifactParserFactory for BrowserHistoryParserFactory {
@@ -218,34 +139,26 @@ impl ArtifactParserFactory for BrowserHistoryParserFactory {
             .clone();
         let host = ctx.host().to_string();
         let acquisition = ctx.acquisition();
-        let discovered = Self::discover(ctx)?;
+        // The definitions also name each database's rollback journal, which isn't a database.
+        let discovered = discover(ctx, fs.as_ref(), DEFINITIONS, &HISTORY_GLOBS, &["-journal"], WHO)?;
         let schema = history_schema();
 
         // Problems first, so they're not buried after the records.
         let mut records: Vec<ForensicResult<ForensicData>> = discovered.errors.into_iter().map(Err).collect();
-        for (path, found_by, definition) in discovered.files {
+        for found in discovered.files {
             if ctx.is_cancelled() {
                 break;
             }
-            let path_str = path.to_string();
-            if found_by == FoundBy::FileName {
-                match fs
-                    .open(path.as_path())
-                    .and_then(|f| has_sqlite_header(f).map_err(ForensicError::from))
-                {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        forensic_rs::debug!(
-                            "BrowserHistoryParserFactory: '{path_str}' is named like a history database but isn't SQLite, skipping"
-                        );
-                        continue;
-                    }
-                    Err(e) => {
-                        records.push(Err(e.with_path(path_str)));
-                        continue;
-                    }
+            match is_database(fs.as_ref(), &found, WHO) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    records.push(Err(e));
+                    continue;
                 }
             }
+            let (path, found_by, definition) = (found.path, found.found_by, found.definition);
+            let path_str = path.to_string();
             let source = ctx.register_source(SourceKey::Path(path_str.clone()));
             let attribute = move |mut data: ForensicData| {
                 data.set(ARTIFACT_LOCATED_BY, found_by.as_str());
