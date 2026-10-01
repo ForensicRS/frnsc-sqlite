@@ -22,11 +22,13 @@ use std::path::Path;
 use forensic_rs::err::{ForensicError, ForensicResult};
 use forensic_rs::traits::db::{ForensicColumnDef, ForensicValue};
 
-use crate::sqlite::btree::{leaf_pages, read_leaf_cells, LeafCell};
-use crate::sqlite::format::{Header, HEADER_SIZE};
-use crate::sqlite::reader::{CachedReader, FileReader, PageReader, SliceReader, VirtualFileReader, DEFAULT_PAGE_CACHE_CAPACITY};
-use crate::sqlite::record::{decode_record, decode_text, RecordValue};
-use crate::sqlite::schema::{parse_create_table, ColumnDef};
+use crate::sqlite::btree::{LeafCell, leaf_pages, read_leaf_cells};
+use crate::sqlite::format::{HEADER_SIZE, Header};
+use crate::sqlite::reader::{
+    CachedReader, DEFAULT_PAGE_CACHE_CAPACITY, FileReader, PageReader, SliceReader, VirtualFileReader,
+};
+use crate::sqlite::record::{RecordValue, decode_record, decode_text};
+use crate::sqlite::schema::{ColumnDef, parse_create_table};
 
 /// `sqlite_schema` (formerly `sqlite_master`) is always the b-tree rooted
 /// at page 1, with this fixed, hardcoded column layout -- it is not itself
@@ -148,9 +150,7 @@ impl Catalog {
                 // b-tree of its own; anything else out of `1..=page_count`
                 // is not a page this database actually has.
                 if *root_page <= 0 || *root_page as u64 > page_count {
-                    forensic_rs::debug!(
-                        "SQLite: table '{name}' has an out-of-range root page ({root_page}), skipping"
-                    );
+                    forensic_rs::debug!("SQLite: table '{name}' has an out-of-range root page ({root_page}), skipping");
                     skipped_rows += 1;
                     continue;
                 }
@@ -169,7 +169,9 @@ impl Catalog {
                 let columns = match parse_create_table(&sql) {
                     Ok(columns) => columns,
                     Err(e) => {
-                        forensic_rs::warn!("SQLite: table '{name}': CREATE TABLE could not be parsed ({e}); columns unknown");
+                        forensic_rs::warn!(
+                            "SQLite: table '{name}': CREATE TABLE could not be parsed ({e}); columns unknown"
+                        );
                         skipped_rows += 1;
                         Vec::new()
                     }
