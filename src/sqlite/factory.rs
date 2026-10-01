@@ -80,11 +80,12 @@ impl FormatFactory for SqliteFormatFactory {
 /// is terminal).
 ///
 /// Reporting only: this factory does **not** replay a `-wal`/`-journal`
-/// into the primary database, so a caller reading only
-/// [`SqliteFormatFactory`]'s `Mounted::Database` silently misses whatever
-/// transactions live in an unreplayed WAL -- which of these companions
-/// exist (and which are missing) is itself evidence this FileSet surfaces,
-/// tracked as planned work (WAL awareness) in this crate's `ROADMAP.md`.
+/// into the primary database, and neither does [`SqliteFormatFactory`]'s
+/// `Mounted::Database`, so a caller reading only that misses whatever
+/// transactions live in the WAL. Replay a WAL with
+/// [`SqliteDb::from_virtual_files_with_wal`] (the artifact parsers do);
+/// which of these companions exist (and which are missing) is itself
+/// evidence this FileSet surfaces.
 pub struct SqliteWalSetFactory;
 
 impl FormatFactory for SqliteWalSetFactory {

@@ -18,3 +18,4 @@ pub mod record;
 pub(crate) mod recovery;
 pub mod schema;
 pub mod varint;
+pub mod wal;

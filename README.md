@@ -23,8 +23,10 @@ specific SQLite-backed artifacts, each with a `forensic_rs`
   `History` databases (`urls`, `visits` tables). `BrowserHistoryParserFactory`
   discovers every profile under `Users/*/AppData/Local/{Google/Chrome,Microsoft/Edge}/User Data/*/History`.
 
-See [ROADMAP.md](ROADMAP.md) for what's shipped vs. planned (Cookies, Firefox
-`places.sqlite`, Windows Timeline, WAL replay), and [AGENTS.md](AGENTS.md)
+Firefox `places.sqlite` (`artifacts::firefox`) and the Windows Timeline
+`ActivitiesCache.db` (`artifacts::activities_cache`) have parsers too, and every parser replays a
+database's write-ahead log (`sqlite::wal`, `SqliteDb::open_with_wal`). See [ROADMAP.md](ROADMAP.md)
+for what's shipped vs. planned (Cookies, rollback-journal recovery), and [AGENTS.md](AGENTS.md)
 for the module map and conventions.
 
 ## Usage

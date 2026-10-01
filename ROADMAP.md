@@ -32,8 +32,12 @@
   file, yielding `MountKind::FileSet`: groups a SQLite database with its
   `-wal`/`-journal`/`-shm` companions by filename shape, mirroring
   `frnsc-esedb::ese::format::EseLogSetFactory`. Reporting only (addresses,
-  not open handles, per `FileSet`'s contract) — does not replay a WAL, see
-  "WAL / rollback-journal awareness" below.
+  not open handles, per `FileSet`'s contract).
+- WAL replay (`sqlite::wal::WalOverlay`, `SqliteDb::{open_with_wal,
+  from_virtual_files_with_wal}`): committed frames of a `-wal` read over the
+  database file, validated the way SQLite recovers a log (salts, cumulative
+  checksum, last commit), with a `WalReplay` saying what was applied. The
+  artifact parsers replay a non-empty `-wal` and report one they can't.
 - `crate::artifacts::browser_history` — Chrome/Edge/Brave/Vivaldi `History`
   (`urls` + `visits`), with a `BrowserHistoryParserFactory` that discovers
   every profile under `Users/*/AppData/Local/<vendor path>/User Data/*/History`,
@@ -80,8 +84,9 @@ crate fits into the broader ForensicRS plan.
   moved, is real, structured evidence of its own (unlike the trailing-gap
   scan shipped today, it has an exact governing chain to follow rather than
   needing a byte-by-byte plausibility scan).
-- **WAL / rollback-journal replay** (`-wal`/`-journal` sidecar files) —
-  reading not-yet-checkpointed pages, relevant for reconstructing very
-  recent history. `SqliteWalSetFactory` (shipped) reports that these
-  companions exist; actually replaying their frames onto the primary
-  database is the remaining, larger piece of work.
+- **WAL and rollback-journal recovery** — WAL replay is shipped. Still
+  planned: reading the *superseded* frames of a log (older versions of a
+  page that a later commit replaced, `WalReplay::superseded_frames`) and
+  frames of an earlier log generation, which can hold rows since deleted;
+  marking which records came from the log; replaying in
+  `SqliteFormatFactory::mount`; and a `-journal`'s saved pages.

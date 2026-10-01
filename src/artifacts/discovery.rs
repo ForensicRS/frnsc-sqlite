@@ -8,6 +8,8 @@
 
 use forensic_rs::prelude::*;
 
+use crate::sqlite::db::SqliteDb;
+
 /// What every SQLite 3 database file starts with.
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
@@ -131,21 +133,57 @@ pub(crate) fn is_database(fs: &dyn FileSystem, db: &DiscoveredDb, who: &str) -> 
     Ok(sqlite)
 }
 
-/// An error item for a non-empty write-ahead log beside `path`: this crate doesn't replay WALs
-/// yet, so the newest rows in it are not read. `None` when there is no WAL or it's empty.
-pub(crate) fn unreplayed_wal(fs: &dyn FileSystem, path: &str, who: &'static str) -> Option<ForensicError> {
-    let wal = FPathBuf::from(format!("{path}-wal"));
+/// Opens the database at `path`, replaying the write-ahead log beside it (`<path>-wal`) when
+/// there is a non-empty one, so the newest committed rows are read too. A log that can't be
+/// replayed (not a WAL, or not this database's) goes into `errors`, and the database is read
+/// without it: its newest rows are then known to be missing, not silently lost.
+pub(crate) fn open_database(
+    fs: &dyn FileSystem,
+    path: &FPathBuf,
+    who: &'static str,
+    errors: &mut Vec<ForensicError>,
+) -> ForensicResult<SqliteDb> {
+    let path_str = path.to_string();
+    let open = || {
+        fs.open(path.as_path())
+            .and_then(SqliteDb::from_virtual_file)
+            .map_err(|e| e.with_path(path_str.clone()))
+    };
+    let wal = FPathBuf::from(format!("{path_str}-wal"));
     match fs.metadata(wal.as_path()) {
-        Ok(meta) if meta.size > 0 => Some(ForensicError::other(
-            who,
-            format!(
-                "{wal}: {} byte(s) of write-ahead log not replayed; the newest rows in it are \
-                 not read",
-                meta.size
-            ),
-        )),
-        Ok(_) => None,
-        Err(e) if e.is_path_not_found() => None,
-        Err(e) => Some(e.with_path(wal.to_string())),
+        Ok(meta) if meta.size > 0 => {}
+        Ok(_) => return open(),
+        Err(e) if e.is_path_not_found() => return open(),
+        Err(e) => {
+            errors.push(e.with_path(wal.to_string()));
+            return open();
+        }
+    }
+    let replayed = fs
+        .open(path.as_path())
+        .and_then(|db| Ok((db, fs.open(wal.as_path())?)))
+        .and_then(|(db, log)| SqliteDb::from_virtual_files_with_wal(db, log));
+    match replayed {
+        Ok(db) => {
+            if let Some(replay) = db.wal() {
+                forensic_rs::debug!(
+                    "{who}: '{wal}': {} transaction(s), {} page(s) replayed; {} uncommitted and {} superseded frame(s) \
+                     not applied; log ends with {}",
+                    replay.transactions,
+                    replay.pages,
+                    replay.uncommitted_frames,
+                    replay.superseded_frames,
+                    replay.end.as_str()
+                );
+            }
+            Ok(db)
+        }
+        Err(e) => {
+            errors.push(ForensicError::other(
+                who,
+                format!("{wal}: write-ahead log not replayed ({e}); the newest rows in it are not read"),
+            ));
+            open()
+        }
     }
 }

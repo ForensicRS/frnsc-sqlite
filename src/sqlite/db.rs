@@ -29,6 +29,7 @@ use crate::sqlite::reader::{
 };
 use crate::sqlite::record::{RecordValue, decode_record, decode_text};
 use crate::sqlite::schema::{ColumnDef, parse_create_table};
+use crate::sqlite::wal::{WalOverlay, WalReplay};
 
 /// `sqlite_schema` (formerly `sqlite_master`) is always the b-tree rooted
 /// at page 1, with this fixed, hardcoded column layout -- it is not itself
@@ -208,6 +209,7 @@ pub struct SqliteDb {
     reader: Box<dyn PageReader>,
     header: Header,
     catalog: Catalog,
+    wal: Option<WalReplay>,
 }
 
 impl SqliteDb {
@@ -251,7 +253,57 @@ impl SqliteDb {
             reader,
             header,
             catalog,
+            wal: None,
         })
+    }
+
+    /// A database read through its write-ahead log (`<db>-wal`): the committed transactions the
+    /// log holds are replayed over the database file, as SQLite would read it (see
+    /// [`crate::sqlite::wal`]). A log that isn't a valid WAL for this database is an error, never
+    /// silently skipped; [`Self::wal`] says what the replay applied.
+    pub fn with_wal_reader(main: Box<dyn PageReader>, wal: Box<dyn PageReader>) -> ForensicResult<Self> {
+        let page_size = {
+            let buf = main.read_page(0, HEADER_SIZE.min(main.total_size()))?;
+            Header::from_bytes(&buf)?.page_size
+        };
+        let overlay = WalOverlay::new(main, wal, page_size)?;
+        let replay = overlay.replay().clone();
+        let mut db = Self::from_reader(Box::new(overlay))?;
+        db.wal = Some(replay);
+        Ok(db)
+    }
+
+    /// [`Self::with_wal_reader`] over two files on disk.
+    pub fn open_with_wal(path: impl AsRef<Path>, wal: impl AsRef<Path>) -> ForensicResult<Self> {
+        let open = |p: &Path| {
+            FileReader::open(p).map_err(|e| ForensicError::io_error_with_source(e, "Cannot open SQLite file"))
+        };
+        Self::with_wal_reader(
+            Box::new(CachedReader::new(open(path.as_ref())?, DEFAULT_PAGE_CACHE_CAPACITY)),
+            Box::new(open(wal.as_ref())?),
+        )
+    }
+
+    /// [`Self::with_wal_reader`] over two `VirtualFile`s.
+    pub fn from_virtual_files_with_wal(
+        file: Box<dyn forensic_rs::traits::vfs::VirtualFile>,
+        wal: Box<dyn forensic_rs::traits::vfs::VirtualFile>,
+    ) -> ForensicResult<Self> {
+        Self::with_wal_reader(
+            Box::new(CachedReader::new(
+                VirtualFileReader::new(file)?,
+                DEFAULT_PAGE_CACHE_CAPACITY,
+            )),
+            Box::new(CachedReader::new(
+                VirtualFileReader::new(wal)?,
+                DEFAULT_PAGE_CACHE_CAPACITY,
+            )),
+        )
+    }
+
+    /// What replaying the write-ahead log applied; `None` for a database read without one.
+    pub fn wal(&self) -> Option<&WalReplay> {
+        self.wal.as_ref()
     }
 
     pub fn header(&self) -> &Header {

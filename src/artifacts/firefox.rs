@@ -17,8 +17,7 @@ use forensic_rs::err::ForensicResult;
 use forensic_rs::prelude::*;
 use forensic_rs::traits::db::{ForensicDb, ForensicRows};
 
-use crate::artifacts::discovery::{discover, is_database, unreplayed_wal};
-use crate::sqlite::db::SqliteDb;
+use crate::artifacts::discovery::{discover, is_database, open_database};
 
 /// The ForensicArtifacts definition of `places.sqlite`, which this parser reads.
 pub const DEFINITION: &str = "FirefoxHistory";
@@ -242,8 +241,8 @@ pub fn read_downloads(db: &dyn ForensicDb) -> ForensicResult<Vec<Download>> {
 ///
 /// Visits carry `@timestamp` (the visit itself); a place carries its last visit only as a field,
 /// since its visits are the events; a download carries its start in `@timestamp` and its end
-/// from the metadata. A non-empty `places.sqlite-wal` beside the database is reported as an
-/// `Err` item: this crate doesn't replay WALs yet, so the newest history may be missing.
+/// from the metadata. A non-empty `places.sqlite-wal` beside the database is replayed, so the
+/// newest committed history is read too; a log that can't be replayed is an `Err` item.
 pub struct FirefoxHistoryParserFactory {
     descriptor: ParserDescriptor,
 }
@@ -308,10 +307,13 @@ impl ArtifactParserFactory for FirefoxHistoryParserFactory {
                 }
             }
             let path_str = found.path.to_string();
-            let db = match fs.open(found.path.as_path()).and_then(SqliteDb::from_virtual_file) {
+            let mut wal_errors = Vec::new();
+            let opened = open_database(fs.as_ref(), &found.path, WHO, &mut wal_errors);
+            out.extend(wal_errors.into_iter().map(Err));
+            let db = match opened {
                 Ok(db) => db,
                 Err(e) => {
-                    out.push(Err(e.with_path(path_str)));
+                    out.push(Err(e));
                     continue;
                 }
             };
@@ -326,7 +328,6 @@ impl ArtifactParserFactory for FirefoxHistoryParserFactory {
                     continue;
                 }
             }
-            out.extend(unreplayed_wal(fs.as_ref(), &path_str, WHO).map(Err));
             let source = ctx.register_source(SourceKey::Path(path_str.clone()));
             let context = RecordContext {
                 host: &host,

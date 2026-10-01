@@ -156,7 +156,7 @@ fn a_profile_s_records_are_visits_places_and_downloads() {
 }
 
 #[test]
-fn an_unreplayed_wal_is_reported_not_ignored() {
+fn a_log_that_is_not_a_wal_is_reported_not_ignored() {
     let fs = InMemoryVirtualFileSystem::new()
         .with_file(format!("{PROFILE}/places.sqlite"), fixture_bytes())
         .with_file(format!("{PROFILE}/places.sqlite-wal"), vec![0u8; 4096]);
@@ -168,7 +168,9 @@ fn an_unreplayed_wal_is_reported_not_ignored() {
         .collect();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        errors[0].contains("places.sqlite-wal") && errors[0].contains("4096"),
+        errors[0].contains("places.sqlite-wal")
+            && errors[0].contains("not replayed")
+            && errors[0].contains("bad magic"),
         "{errors:?}"
     );
     assert_eq!(

@@ -1,8 +1,7 @@
 use forensic_rs::prelude::*;
 
 use crate::artifacts::browser_history::{UrlRecord, VisitRecord, read_urls, read_visits};
-use crate::artifacts::discovery::{discover, is_database};
-use crate::sqlite::db::SqliteDb;
+use crate::artifacts::discovery::{discover, is_database, open_database};
 
 const WHO: &str = "BrowserHistoryParserFactory";
 
@@ -175,17 +174,14 @@ impl ArtifactParserFactory for BrowserHistoryParserFactory {
             // -- it's reported via `records` so it surfaces in
             // `PipelineResult.errors`, while every other discovered
             // profile is still processed.
-            let file = match fs.open(path.as_path()) {
-                Ok(file) => file,
-                Err(e) => {
-                    records.push(Err(e.with_path(path_str)));
-                    continue;
-                }
-            };
-            let db = match SqliteDb::from_virtual_file(file) {
+            // A database left in WAL mode is read with its committed log replayed.
+            let mut wal_errors = Vec::new();
+            let opened = open_database(fs.as_ref(), &path, WHO, &mut wal_errors);
+            records.extend(wal_errors.into_iter().map(Err));
+            let db = match opened {
                 Ok(db) => db,
                 Err(e) => {
-                    records.push(Err(e.with_path(path_str)));
+                    records.push(Err(e));
                     continue;
                 }
             };

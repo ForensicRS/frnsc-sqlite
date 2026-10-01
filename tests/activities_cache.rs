@@ -216,7 +216,7 @@ fn an_account_s_records_are_its_activities_and_operations() {
 }
 
 #[test]
-fn an_unreplayed_wal_is_reported_and_the_database_still_read() {
+fn a_log_that_is_not_a_wal_is_reported_and_the_database_still_read() {
     let fs = InMemoryVirtualFileSystem::new()
         .with_file(format!("{DIR}/ActivitiesCache.db"), fixture_bytes())
         .with_file(format!("{DIR}/ActivitiesCache.db-wal"), vec![0u8; 8192])
@@ -225,10 +225,43 @@ fn an_unreplayed_wal_is_reported_and_the_database_still_read() {
     let errors = errors(&items);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        errors[0].contains("ActivitiesCache.db-wal") && errors[0].contains("8192"),
+        errors[0].contains("ActivitiesCache.db-wal")
+            && errors[0].contains("not replayed")
+            && errors[0].contains("bad magic"),
         "{errors:?}"
     );
     assert_eq!(records(&items).len(), 8);
+}
+
+#[test]
+fn the_newest_activity_is_read_from_the_write_ahead_log() {
+    let wal = |name: &str| std::fs::read(format!("artifacts/activities_cache_synthetic/wal/{name}")).unwrap();
+    let alone =
+        InMemoryVirtualFileSystem::new().with_file(format!("{DIR}/ActivitiesCache.db"), wal("ActivitiesCache.db"));
+    assert_eq!(
+        records(&run(TriageSources::builder().vfs(Arc::new(alone)).build())).len(),
+        8
+    );
+
+    let fs = InMemoryVirtualFileSystem::new()
+        .with_file(format!("{DIR}/ActivitiesCache.db"), wal("ActivitiesCache.db"))
+        .with_file(format!("{DIR}/ActivitiesCache.db-wal"), wal("ActivitiesCache.db-wal"));
+    let items = run(TriageSources::builder().vfs(Arc::new(fs)).build());
+    assert_eq!(errors(&items), Vec::<String>::new());
+    let records = records(&items);
+    assert_eq!(records.len(), 9);
+    let todo = records
+        .iter()
+        .find(|r| r.field_as_str("timeline.display_text") == Some("todo.txt"))
+        .expect("the activity only the log holds");
+    assert_eq!(
+        todo.field_as_str("timeline.description"),
+        Some(r"C:\Users\alice\Documents\todo.txt")
+    );
+    assert_eq!(
+        todo.field_as_date(dictionary::TIMESTAMP),
+        Some(&ForensicTimestamp::from_unix_secs(OPENED + 23 * 3600))
+    );
 }
 
 /// `WindowsActivitiesCacheDatabase` as ForensicArtifacts defines it, restated.

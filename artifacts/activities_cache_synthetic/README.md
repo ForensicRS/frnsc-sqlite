@@ -15,3 +15,9 @@ as `sqlite-activities-cache-synthetic` (sha256 `731b50b5...`). It has Windows 10
 
 Regenerate with `python3 generators/activities_cache.py` in `forensic-testenv` and copy
 `generators/out/activities_cache/ActivitiesCache.db` here; the generator is deterministic.
+
+`wal/` is the same database left in WAL mode the way Windows leaves it: `ActivitiesCache.db` holds
+the 6 activities above, and `ActivitiesCache.db-wal` (written by real SQLite) commits a seventh,
+Notepad opening `todo.txt` on 2026-03-02T08:00:00, which only a reader that replays the log sees.
+Registered as `sqlite-activities-cache-wal-synthetic` and `...-wal-log`; not byte-reproducible,
+because SQLite draws the log's salts at random.
