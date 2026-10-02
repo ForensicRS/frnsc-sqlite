@@ -22,7 +22,7 @@ use forensic_rs::traits::db::{
 };
 
 use crate::sqlite::db::{RowIter, SqliteDb, Table};
-use crate::sqlite::recovery::{freelist, slack, RecoveredRow, RecoveryStats};
+use crate::sqlite::recovery::{RecoveredRow, RecoveryStats, freelist, slack};
 use crate::sqlite::schema::ColumnDef;
 
 impl ForensicDb for SqliteDb {
@@ -47,7 +47,12 @@ impl RecoverRows for SqliteDb {
     fn recovered_rows(&self, table: &str) -> ForensicResult<Box<dyn ForensicRows + '_>> {
         let columns = SqliteDb::table(self, table)?.internal_columns();
         let (rows, stats) = freelist::recover_freelist_rows(self, table)?;
-        Ok(Box::new(RecoveredSqliteRows::new(rows, columns, Recovery::DeletedMetadata, stats)))
+        Ok(Box::new(RecoveredSqliteRows::new(
+            rows,
+            columns,
+            Recovery::DeletedMetadata,
+            stats,
+        )))
     }
 
     /// Candidate rows found in a live page's unallocated slack. See
@@ -56,7 +61,12 @@ impl RecoverRows for SqliteDb {
     fn slack_rows(&self, table: &str) -> ForensicResult<Box<dyn ForensicRows + '_>> {
         let columns = SqliteDb::table(self, table)?.internal_columns();
         let (rows, stats) = slack::recover_slack_rows(self, table)?;
-        Ok(Box::new(RecoveredSqliteRows::new(rows, columns, Recovery::Slack, stats)))
+        Ok(Box::new(RecoveredSqliteRows::new(
+            rows,
+            columns,
+            Recovery::Slack,
+            stats,
+        )))
     }
 }
 
@@ -130,9 +140,10 @@ impl<'db> ForensicRows for SqliteRows<'db> {
     /// or disputed row can be pointed back at its exact bytes instead of
     /// collapsing onto [`Locus::Api`].
     fn locus(&self) -> Option<Locus> {
-        self.inner
-            .current_locus()
-            .map(|(page, slot)| Locus::Record { page: page as u64, slot })
+        self.inner.current_locus().map(|(page, slot)| Locus::Record {
+            page: page as u64,
+            slot,
+        })
     }
 }
 
@@ -179,7 +190,10 @@ impl<'db> ForensicRows for RecoveredSqliteRows<'db> {
     }
 
     fn column_type(&self, i: usize) -> ForensicColumnType {
-        self.columns.get(i).map(|c| c.col_type).unwrap_or(ForensicColumnType::Null)
+        self.columns
+            .get(i)
+            .map(|c| c.col_type)
+            .unwrap_or(ForensicColumnType::Null)
     }
 
     fn next(&mut self) -> ForensicResult<bool> {

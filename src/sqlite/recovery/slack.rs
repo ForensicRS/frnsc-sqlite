@@ -29,12 +29,12 @@
 
 use forensic_rs::err::ForensicResult;
 use forensic_rs::provenance::{Locus, Recovery};
-use forensic_rs::recovery::{slack_regions, Recovered};
+use forensic_rs::recovery::{Recovered, slack_regions};
 use forensic_rs::traits::vfs::Region;
 
 use crate::sqlite::btree::leaf_pages;
-use crate::sqlite::db::{decode_row, SqliteDb};
-use crate::sqlite::format::{TextEncoding, HEADER_SIZE};
+use crate::sqlite::db::{SqliteDb, decode_row};
+use crate::sqlite::format::{HEADER_SIZE, TextEncoding};
 use crate::sqlite::record::decode_record;
 use crate::sqlite::recovery::validate::meaningful_column_count;
 use crate::sqlite::recovery::{RecoveredRow, RecoveryStats};
@@ -50,11 +50,7 @@ use crate::sqlite::varint::read_varint;
 const MIN_MEANINGFUL_COLUMNS: usize = 2;
 
 fn header_offset(page_no: u32) -> usize {
-    if page_no == 1 {
-        HEADER_SIZE
-    } else {
-        0
-    }
+    if page_no == 1 { HEADER_SIZE } else { 0 }
 }
 
 /// Recovers candidate rows from every live leaf page of `table`, scanning
@@ -97,7 +93,11 @@ pub(crate) fn recover_slack_rows(db: &SqliteDb, table: &str) -> ForensicResult<(
         // the same as "content starts at the end of the page" regardless
         // of this page's actual size, which is always a safe (if
         // occasionally too conservative) reading.
-        let content_start = if raw_content_start == 0 { page.len() } else { raw_content_start };
+        let content_start = if raw_content_start == 0 {
+            page.len()
+        } else {
+            raw_content_start
+        };
         let ptr_array_end = ho + 8 + num_cells * 2;
         if ptr_array_end >= content_start || ptr_array_end >= page.len() || content_start > page.len() {
             continue; // no gap, or a header too corrupt to trust -- nothing to scan
@@ -114,7 +114,15 @@ pub(crate) fn recover_slack_rows(db: &SqliteDb, table: &str) -> ForensicResult<(
             }],
         );
         for region in slack {
-            scan_region(&page, region, page_no, columns, header.text_encoding, &mut rows, &mut stats);
+            scan_region(
+                &page,
+                region,
+                page_no,
+                columns,
+                header.text_encoding,
+                &mut rows,
+                &mut stats,
+            );
         }
     }
     Ok((rows, stats))
@@ -162,7 +170,11 @@ fn scan_region(
 /// page's (see the module doc comment on why an overflow chain is never
 /// trusted here). Returns the number of bytes consumed, the rowid, and the
 /// decoded record values on success.
-fn try_slack_cell<'a>(page: &'a [u8], pos: usize, end: usize) -> Option<(usize, i64, Vec<crate::sqlite::record::RecordValue<'a>>)> {
+fn try_slack_cell<'a>(
+    page: &'a [u8],
+    pos: usize,
+    end: usize,
+) -> Option<(usize, i64, Vec<crate::sqlite::record::RecordValue<'a>>)> {
     let cell = page.get(pos..end)?;
     let (payload_len, n1) = read_varint(cell)?;
     let (rowid, n2) = read_varint(cell.get(n1..)?)?;
@@ -342,7 +354,11 @@ mod tests {
 
         let (rows, stats) = recover_slack_rows(&db, "t").unwrap();
         assert_eq!(stats.pages_scanned, 1);
-        assert_eq!(rows.len(), 1, "expected exactly the one planted candidate, found: {rows:?}");
+        assert_eq!(
+            rows.len(),
+            1,
+            "expected exactly the one planted candidate, found: {rows:?}"
+        );
         let recovered = &rows[0];
         assert_eq!(recovered.recovery(), forensic_rs::provenance::Recovery::Slack);
         let forensic_rs::provenance::Locus::PageOffset { page, offset } = recovered.locus() else {
@@ -352,7 +368,13 @@ mod tests {
         assert_eq!(offset, 10);
         let (rowid, values) = recovered.value();
         assert_eq!(*rowid, 77);
-        assert_eq!(values[1], forensic_rs::traits::db::ForensicValue::Text("ghost2".to_string()));
-        assert_eq!(values[2], forensic_rs::traits::db::ForensicValue::Text("secret".to_string()));
+        assert_eq!(
+            values[1],
+            forensic_rs::traits::db::ForensicValue::Text("ghost2".to_string())
+        );
+        assert_eq!(
+            values[2],
+            forensic_rs::traits::db::ForensicValue::Text("secret".to_string())
+        );
     }
 }

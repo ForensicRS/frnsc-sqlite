@@ -30,11 +30,7 @@ fn page_offset(page_no: u32, page_size: u32) -> usize {
 }
 
 fn header_offset(page_no: u32) -> usize {
-    if page_no == 1 {
-        HEADER_SIZE
-    } else {
-        0
-    }
+    if page_no == 1 { HEADER_SIZE } else { 0 }
 }
 
 /// Parse one page's b-tree header and, for an interior page, its ordered
@@ -162,11 +158,7 @@ fn local_payload_len(usable_size: i64, payload_len: i64) -> i64 {
     }
     let m = ((usable_size - 12) * 32 / 255) - 23;
     let k = m + ((payload_len - m) % (usable_size - 4));
-    if k <= max_local {
-        k
-    } else {
-        m
-    }
+    if k <= max_local { k } else { m }
 }
 
 /// Follow an overflow-page chain, collecting `remaining` more payload bytes

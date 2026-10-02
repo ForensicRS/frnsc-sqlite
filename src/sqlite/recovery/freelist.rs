@@ -20,7 +20,7 @@ use forensic_rs::provenance::{Locus, Recovery};
 use forensic_rs::recovery::Recovered;
 
 use crate::sqlite::btree::read_leaf_cells;
-use crate::sqlite::db::{decode_row, SqliteDb};
+use crate::sqlite::db::{SqliteDb, decode_row};
 use crate::sqlite::record::decode_record;
 use crate::sqlite::recovery::validate::meaningful_column_count;
 use crate::sqlite::recovery::{RecoveredRow, RecoveryStats};
@@ -71,7 +71,12 @@ fn freelist_leaf_pages(db: &SqliteDb) -> (Vec<u32>, RecoveryStats) {
         let max_entries = (page.len() - 8) / 4;
         for i in 0..count.min(max_entries) {
             let off = 8 + i * 4;
-            leaves.push(u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]));
+            leaves.push(u32::from_be_bytes([
+                page[off],
+                page[off + 1],
+                page[off + 2],
+                page[off + 3],
+            ]));
         }
         trunk = next;
     }

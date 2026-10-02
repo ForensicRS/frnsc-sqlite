@@ -57,14 +57,21 @@ mod tests {
     #[test]
     fn all_zero_and_empty_row_has_no_meaningful_columns() {
         let columns = [col("id", true), col("url", false), col("hidden", false)];
-        let row = [ForensicValue::I64(0), ForensicValue::Text(String::new()), ForensicValue::I64(0)];
+        let row = [
+            ForensicValue::I64(0),
+            ForensicValue::Text(String::new()),
+            ForensicValue::I64(0),
+        ];
         assert_eq!(meaningful_column_count(&row, &columns), 0);
     }
 
     #[test]
     fn a_real_url_counts_as_meaningful_but_the_rowid_alias_never_does() {
         let columns = [col("id", true), col("url", false)];
-        let row = [ForensicValue::I64(42), ForensicValue::Text("https://example.test".into())];
+        let row = [
+            ForensicValue::I64(42),
+            ForensicValue::Text("https://example.test".into()),
+        ];
         assert_eq!(meaningful_column_count(&row, &columns), 1);
     }
 

@@ -386,7 +386,10 @@ mod tests {
     fn integer_primary_key_desc_does_not_alias_the_rowid() {
         let sql = "CREATE TABLE t (id INTEGER PRIMARY KEY DESC, name TEXT)";
         let cols = parse_create_table(sql).unwrap();
-        assert!(!cols[0].is_rowid_alias, "DESC-qualified INTEGER PRIMARY KEY must not alias the rowid");
+        assert!(
+            !cols[0].is_rowid_alias,
+            "DESC-qualified INTEGER PRIMARY KEY must not alias the rowid"
+        );
     }
 
     #[test]
