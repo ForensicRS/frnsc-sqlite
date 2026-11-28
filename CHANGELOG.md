@@ -72,3 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Edition bumped to 2024, `rust-version = "1.87"` (matching `frnsc-esedb`).
+- Builds against forensic-rs 0.14: artifact tags are open names built with
+  `Artifact::from(...)` (same strings as before: `Windows::Timeline`,
+  `Common::WebBrowsing::BrowserHistory`), and `SqliteFormatFactory` and
+  `SqliteWalSetFactory` report their `version()`.

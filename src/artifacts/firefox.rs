@@ -256,7 +256,7 @@ impl Default for FirefoxHistoryParserFactory {
                 "Firefox places.sqlite: visits, places and downloads",
                 env!("CARGO_PKG_VERSION"),
             )
-            .with_artifacts(vec![Artifact::Common(CommonArtifact::WebBrowsing(
+            .with_artifacts(vec![Artifact::from(CommonArtifact::WebBrowsing(
                 WebBrowsingArtifact::BrowserHistory,
             ))])
             .with_requirements(vec![
@@ -382,7 +382,7 @@ struct RecordContext<'a> {
 fn base(context: &RecordContext<'_>, provenance: ProvenanceId, record_type: &'static str) -> ForensicData {
     let mut data = ForensicData::new(
         context.host,
-        Artifact::Common(CommonArtifact::WebBrowsing(WebBrowsingArtifact::BrowserHistory)),
+        Artifact::from(CommonArtifact::WebBrowsing(WebBrowsingArtifact::BrowserHistory)),
         provenance,
     );
     data.set("browser_history.browser", "firefox");

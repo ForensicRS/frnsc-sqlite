@@ -236,7 +236,7 @@ impl Default for ActivitiesCacheParserFactory {
                  queued (including deleted) activities",
                 env!("CARGO_PKG_VERSION"),
             )
-            .with_artifacts(vec![Artifact::Windows(WindowsArtifacts::Timeline)])
+            .with_artifacts(vec![Artifact::from(WindowsArtifacts::Timeline)])
             .with_requirements(vec![
                 Requirement::Database(activities_schema()),
                 Requirement::Artifact(ArtifactRef::from_static(DEFINITION)),
@@ -364,7 +364,7 @@ fn set_payload_fields(data: &mut ForensicData, payload: &str) {
 }
 
 fn record(context: &RecordContext<'_>, provenance: ProvenanceId, activity: Activity) -> ForensicData {
-    let mut data = ForensicData::new(context.host, Artifact::Windows(WindowsArtifacts::Timeline), provenance);
+    let mut data = ForensicData::new(context.host, Artifact::from(WindowsArtifacts::Timeline), provenance);
     let type_name = activity.activity_type.and_then(activity_type_name);
     data.set(
         dictionary::EVENT_ACTION,

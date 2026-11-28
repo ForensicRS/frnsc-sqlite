@@ -93,7 +93,7 @@ impl Default for BrowserHistoryParserFactory {
                 "Parses Chromium-family (Chrome/Edge) History SQLite databases: urls and visits",
                 env!("CARGO_PKG_VERSION"),
             )
-            .with_artifacts(vec![Artifact::Common(CommonArtifact::WebBrowsing(
+            .with_artifacts(vec![Artifact::from(CommonArtifact::WebBrowsing(
                 WebBrowsingArtifact::BrowserHistory,
             ))])
             .with_requirements(
@@ -231,7 +231,7 @@ fn map_url(host: &str, source: &SourceHandle, acquisition: Acquisition, url: Url
     let provenance = source.mint(acquisition, Recovery::Allocated);
     let mut data = ForensicData::new(
         host,
-        Artifact::Common(CommonArtifact::WebBrowsing(WebBrowsingArtifact::BrowserHistory)),
+        Artifact::from(CommonArtifact::WebBrowsing(WebBrowsingArtifact::BrowserHistory)),
         provenance,
     );
     data.set("browser_history.record_type", "Url");
@@ -251,7 +251,7 @@ fn map_visit(host: &str, source: &SourceHandle, acquisition: Acquisition, visit:
     let provenance = source.mint(acquisition, Recovery::Allocated);
     let mut data = ForensicData::new(
         host,
-        Artifact::Common(CommonArtifact::WebBrowsing(WebBrowsingArtifact::BrowserHistory)),
+        Artifact::from(CommonArtifact::WebBrowsing(WebBrowsingArtifact::BrowserHistory)),
         provenance,
     );
     data.set("browser_history.record_type", "Visit");
@@ -429,6 +429,10 @@ mod tests {
     struct RecordCollector(Arc<Mutex<Vec<ForensicData>>>);
 
     impl TriageSink for RecordCollector {
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
+
         fn name(&self) -> &str {
             "record_collector"
         }
