@@ -1,0 +1,53 @@
+[package]
+name = "frnsc-sqlite-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not part of the parent package's build: `cargo +nightly fuzz run <target>` from the repo root.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+forensic-rs = "0.14"
+
+[dependencies.frnsc-sqlite]
+path = ".."
+
+[[bin]]
+name = "db_reader"
+path = "fuzz_targets/db_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wal_replay"
+path = "fuzz_targets/wal_replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery"
+path = "fuzz_targets/recovery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact_readers"
+path = "fuzz_targets/artifact_readers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record_schema"
+path = "fuzz_targets/record_schema.rs"
+test = false
+doc = false
+bench = false

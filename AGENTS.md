@@ -191,6 +191,44 @@ Follow `browser_history.rs` + `parser.rs` as the template (per ROADMAP.md,
   `tests/real_fixture.rs` exist for this reason; extend that test file rather
   than adding a third hand-built multi-page buffer.
 
+## Fuzzing
+
+`fuzz/` holds cargo-fuzz targets. A timeout or an out-of-memory report is a finding, like a
+crash: every target drives its cursors to the end with a `MAX_CALLS` cap that panics if a
+cursor never ends.
+
+| Target | Entry point |
+|---|---|
+| `db_reader` | `SqliteDb::from_bytes`, then every table's rows through `ForensicDb`/`ForensicRows` (catalog, interior and leaf pages, overflow chains) |
+| `wal_replay` | `SqliteDb::with_wal_reader` over a database + `-wal` pair, then every row and both recovery sources through the overlay |
+| `recovery` | `RecoverRows::recovered_rows` (freelist trunk chain, freed leaf pages) and `slack_rows` (live-page slack carving) for every table |
+| `artifact_readers` | `browser_history::read_*`, `firefox::read_*`, `activities_cache::read_*` |
+| `record_schema` | `decode_record`, `decode_text`, `read_varint`, `parse_create_table` |
+
+`wal_replay`'s input is `flags | db_len (u32 LE) | database | log`; with bit 0 of `flags` set
+the target rewrites the log's magic, version, page size, salts and checksums so it passes
+validation, and the fuzzer reaches the replay itself (page numbers and commit sizes stay as the
+fuzzer wrote them). The bounds that keep a scan linear in the evidence: `leaf_pages`'s visited
+set and page cap, the per-page `CellBudget` in `btree.rs` (cells share the page's content area
+and its overflow pages), the payload-length cap against `PageReader::total_size`, and
+`WalOverlay`'s total size, which stops at the last page the log or the database holds (never
+the commit frame's claim alone). Never add a size-derived bound that trusts a header field.
+
+Seeds: the fixtures under `artifacts/` (copy them into `fuzz/corpus/<target>/`; for
+`wal_replay`, prefix each pair with a flags byte and the database length), or small databases
+written with Python's `sqlite3` module (page size 512, a freelist, an overflow row, WAL mode).
+`fuzz/sqlite.dict` holds header, page-type and schema tokens.
+
+```bash
+mkdir -p fuzz/corpus/db_reader
+cp artifacts/chrome_history_sample/History artifacts/firefox_places_synthetic/places.sqlite fuzz/corpus/db_reader/
+cargo +nightly fuzz run db_reader fuzz/corpus/db_reader -- -dict=fuzz/sqlite.dict -max_len=131072 \
+  -timeout=10 -rss_limit_mb=2048 -malloc_limit_mb=2048
+```
+
+Never seed it with a case database: crash inputs carry the seed's bytes. forensic-rs 0.14
+resolves through the gitignored `.cargo/config.toml` patch, as for the main build.
+
 ## Testing
 
 ```bash
