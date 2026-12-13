@@ -162,14 +162,16 @@ fn local_payload_len(usable_size: i64, payload_len: i64) -> i64 {
 }
 
 /// What the cells of one leaf page may still take. Cells on a well-formed page never overlap, and
-/// every overflow page belongs to exactly one cell; evidence can break both (many cell pointers
-/// naming the same cell, or many cells naming the same overflow chain), and each repeat would copy
-/// the same bytes again, so one page could yield thousands of times its own size.
-struct CellBudget {
+/// every overflow page belongs to exactly one cell of the whole b-tree; evidence can break both
+/// (many cell pointers naming the same cell, or many cells naming the same overflow chain), and
+/// each repeat would copy the same bytes again, so one page could yield thousands of times its own
+/// size, and a scan of N leaves sharing one chain would cost N times the chain.
+struct CellBudget<'a> {
     /// Bytes of the page's cell-content area not yet taken by a decoded cell.
     on_page_left: usize,
-    /// Overflow pages already taken by a cell of this page.
-    overflow_pages: HashSet<u32>,
+    /// Overflow pages already taken by a cell, on this page or (through
+    /// [`read_leaf_cells_claiming`]) an earlier page of the same scan.
+    overflow_pages: &'a mut HashSet<u32>,
 }
 
 /// Follow an overflow-page chain, collecting `remaining` more payload bytes
@@ -238,7 +240,7 @@ fn read_one_cell(
     cell_ptr_start: usize,
     cell_ptr_end: usize,
     i: usize,
-    budget: &mut CellBudget,
+    budget: &mut CellBudget<'_>,
 ) -> ForensicResult<LeafCell> {
     let entry = cell_ptr_start + i * 2;
     if entry + 2 > page.len() {
@@ -322,7 +324,7 @@ fn read_one_cell(
             usable_size,
             overflow_page,
             remaining,
-            &mut budget.overflow_pages,
+            budget.overflow_pages,
         )?);
         full
     };
@@ -344,6 +346,19 @@ pub fn read_leaf_cells(
     usable_size: u32,
     leaf_page_no: u32,
 ) -> ForensicResult<LeafPageCells> {
+    read_leaf_cells_claiming(reader, page_size, usable_size, leaf_page_no, &mut HashSet::new())
+}
+
+/// [`read_leaf_cells`] for one page of a scan over many: `claimed` holds the overflow pages earlier
+/// pages' cells took, and gains this page's. A cell whose chain reaches a claimed page is skipped,
+/// so a scan copies each overflow page once at most.
+pub(crate) fn read_leaf_cells_claiming(
+    reader: &dyn PageReader,
+    page_size: u32,
+    usable_size: u32,
+    leaf_page_no: u32,
+    claimed: &mut HashSet<u32>,
+) -> ForensicResult<LeafPageCells> {
     let ho = header_offset(leaf_page_no);
     let page = reader.read_page(page_offset(leaf_page_no, page_size), page_size as usize)?;
     if page.len() < ho + 8 || page[ho] != PAGE_TYPE_LEAF_TABLE {
@@ -360,7 +375,7 @@ pub fn read_leaf_cells(
     let mut skipped = 0usize;
     let mut budget = CellBudget {
         on_page_left: page.len().saturating_sub(cell_ptr_end),
-        overflow_pages: HashSet::new(),
+        overflow_pages: claimed,
     };
     for i in 0..num_cells {
         match read_one_cell(

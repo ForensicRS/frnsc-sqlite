@@ -17,12 +17,13 @@
 //! }
 //! ```
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use forensic_rs::err::{ForensicError, ForensicResult};
 use forensic_rs::traits::db::{ForensicColumnDef, ForensicValue};
 
-use crate::sqlite::btree::{LeafCell, leaf_pages, read_leaf_cells};
+use crate::sqlite::btree::{LeafCell, leaf_pages, read_leaf_cells_claiming};
 use crate::sqlite::format::{HEADER_SIZE, Header};
 use crate::sqlite::reader::{
     CachedReader, DEFAULT_PAGE_CACHE_CAPACITY, FileReader, PageReader, SliceReader, VirtualFileReader,
@@ -104,12 +105,19 @@ impl Catalog {
 
         let mut tables = Vec::new();
         let mut skipped_rows = 0usize;
+        let mut overflow_claimed = HashSet::new();
         for leaf in walk.leaves {
             // One unreadable leaf page must not take down the whole
             // catalog -- skip it and keep reading the rest, same
             // "skip and continue" convention every other scan in this
             // crate follows.
-            let page_cells = match read_leaf_cells(reader, header.page_size, header.usable_page_size(), leaf) {
+            let page_cells = match read_leaf_cells_claiming(
+                reader,
+                header.page_size,
+                header.usable_page_size(),
+                leaf,
+                &mut overflow_claimed,
+            ) {
                 Ok(pc) => pc,
                 Err(e) => {
                     forensic_rs::debug!("SQLite: sqlite_schema leaf page {leaf} unreadable, skipping: {e}");
@@ -391,6 +399,7 @@ impl<'db> Table<'db> {
             current_locus: None,
             truncated: walk.truncated,
             skipped: 0,
+            overflow_claimed: HashSet::new(),
         })
     }
 }
@@ -421,6 +430,9 @@ pub struct RowIter<'db> {
     /// that failed to decode -- each also logged at the point it's
     /// skipped (`forensic_rs::debug!`).
     skipped: usize,
+    /// Overflow pages a cell of this scan already took: each is read once at most, however many
+    /// cells' chains name it (see [`crate::sqlite::btree::read_leaf_cells_claiming`]).
+    overflow_claimed: HashSet<u32>,
 }
 
 impl<'db> RowIter<'db> {
@@ -440,11 +452,12 @@ impl<'db> RowIter<'db> {
                 // scan -- skip it and move on to the next, same
                 // "skip and continue" rule every other scan in this crate
                 // follows.
-                let page_cells = match read_leaf_cells(
+                let page_cells = match read_leaf_cells_claiming(
                     self.db.reader.as_ref(),
                     self.db.header.page_size,
                     self.db.header.usable_page_size(),
                     leaf_page,
+                    &mut self.overflow_claimed,
                 ) {
                     Ok(pc) => pc,
                     Err(e) => {
@@ -673,6 +686,59 @@ mod tests {
         for (i, ptr) in ptrs.iter().enumerate() {
             page[ptr_start + i * 2..ptr_start + i * 2 + 2].copy_from_slice(&ptr.to_be_bytes());
         }
+    }
+
+    #[test]
+    fn leaf_pages_of_one_scan_cannot_share_an_overflow_chain() {
+        // Table `t` rooted at interior page 2, whose children are leaf pages 3 and 4. Each leaf
+        // holds one 600-byte row that keeps 92 bytes on the page and continues on page 5. A real
+        // b-tree never lets two cells own the same overflow page; read twice, N leaves sharing one
+        // long chain cost N times the chain (quadratic in the database size). The second is
+        // skipped.
+        const PAGE: usize = 512;
+        let mut file = vec![0u8; PAGE * 5];
+        file[0..16].copy_from_slice(crate::sqlite::format::MAGIC);
+        file[16..18].copy_from_slice(&(PAGE as u16).to_be_bytes());
+        file[56..60].copy_from_slice(&1u32.to_be_bytes());
+        let schema_record = encode_record(&[
+            Value::Text("table"),
+            Value::Text("t"),
+            Value::Text("t"),
+            Value::Int(2),
+            Value::Text("CREATE TABLE t(id INTEGER PRIMARY KEY, b BLOB)"),
+        ]);
+        write_leaf_page(&mut file[0..PAGE], HEADER_SIZE, &[(1, schema_record)]);
+
+        let page2 = &mut file[PAGE..2 * PAGE];
+        page2[0] = 5; // interior table page
+        page2[3..5].copy_from_slice(&1u16.to_be_bytes());
+        page2[8..12].copy_from_slice(&4u32.to_be_bytes());
+        page2[12..14].copy_from_slice(&500u16.to_be_bytes());
+        page2[500..504].copy_from_slice(&3u32.to_be_bytes());
+        page2[504] = 1;
+
+        // Record: header [4, NULL, BLOB(596)] then 596 blob bytes: 600 bytes in all.
+        let mut record = vec![4u8, 0, 0x89, 0x34];
+        record.extend([0x5Au8; 596]);
+        for (leaf, rowid) in [(3usize, 1u8), (4, 2)] {
+            let page = &mut file[(leaf - 1) * PAGE..leaf * PAGE];
+            page[0] = 13;
+            page[3..5].copy_from_slice(&1u16.to_be_bytes());
+            page[8..10].copy_from_slice(&300u16.to_be_bytes());
+            let mut cell = vec![0x84, 0x58, rowid]; // payload length 600, rowid
+            cell.extend_from_slice(&record[..92]);
+            cell.extend(5u32.to_be_bytes());
+            page[300..300 + cell.len()].copy_from_slice(&cell);
+        }
+        file[4 * PAGE + 4..5 * PAGE].copy_from_slice(&record[92..]);
+
+        let db = SqliteDb::from_bytes(file).unwrap();
+        let table = db.table("t").unwrap();
+        let mut rows = table.iter_rows().unwrap();
+        assert!(rows.next_row().unwrap());
+        assert_eq!(rows.current_row().unwrap().1[1], ForensicValue::Binary(vec![0x5A; 596]));
+        assert!(!rows.next_row().unwrap());
+        assert_eq!(rows.skipped(), 1);
     }
 
     #[test]

@@ -38,7 +38,7 @@
 //!   across every table should be aware a single freed page can surface
 //!   more than once.
 //! - **Overflow chains are trusted from a freelist page, not from slack.**
-//!   [`freelist`] reuses [`crate::sqlite::btree::read_leaf_cells`]
+//!   [`freelist`] reuses [`crate::sqlite::btree::read_leaf_cells_claiming`]
 //!   unmodified, so a freed cell's overflow chain is followed exactly like
 //!   a live cell's (and an overflow page that has itself been reused since
 //!   is caught by that function's own per-cell skip, not specially

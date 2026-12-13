@@ -62,6 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at once. The cells of a page now share its cell-content area and every
   overflow page belongs to one cell; a cell that overlaps one already read is
   skipped and counted in `skipped`, like any other malformed cell.
+- A table scan read each leaf page's overflow chains afresh, so N leaf pages
+  whose cells all named one long overflow chain cost N times the chain
+  (quadratic in the database size). A scan (`RowIter`, the catalog build,
+  freelist recovery) now reads every overflow page at most once; a cell whose
+  chain reaches a page another cell took is skipped and counted.
 - A crafted cell `payload_len` could drive an unbounded allocation before
   any bounds check ran; it is now capped against the source's total size.
 - One malformed leaf page or cell could abort the entire table scan (or the

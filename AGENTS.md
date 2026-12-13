@@ -50,7 +50,10 @@ comment, and the "a SQLite parser is not a Chromium parser" note on
   unbounded up to `i64::MAX`). The cells of one leaf page share a budget
   (`CellBudget`): together they take at most the page's cell-content area,
   and an overflow page belongs to one cell only, so duplicate or overlapping
-  cell pointers can't make a page yield many times its own size.
+  cell pointers can't make a page yield many times its own size. A scan over
+  many pages (`RowIter`, the catalog, freelist recovery) calls
+  `read_leaf_cells_claiming` with one claimed-overflow-page set for the whole
+  scan, so leaves sharing a chain can't make it quadratic.
 - [src/sqlite/schema.rs](src/sqlite/schema.rs) — turns a `sqlite_schema` row's
   `sql` text (`CREATE TABLE ...`) into column definitions, via a small
   quote/paren-aware scanner rather than a real SQL grammar. Detects both the

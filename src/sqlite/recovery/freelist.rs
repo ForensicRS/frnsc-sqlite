@@ -19,7 +19,7 @@ use forensic_rs::err::ForensicResult;
 use forensic_rs::provenance::{Locus, Recovery};
 use forensic_rs::recovery::Recovered;
 
-use crate::sqlite::btree::read_leaf_cells;
+use crate::sqlite::btree::read_leaf_cells_claiming;
 use crate::sqlite::db::{SqliteDb, decode_row};
 use crate::sqlite::record::decode_record;
 use crate::sqlite::recovery::validate::meaningful_column_count;
@@ -86,11 +86,12 @@ fn freelist_leaf_pages(db: &SqliteDb) -> (Vec<u32>, RecoveryStats) {
 /// Recovers every row that decodes cleanly, against `table`'s own schema,
 /// from a table-leaf page the freelist marks as freed.
 ///
-/// Reuses [`read_leaf_cells`] unmodified: a freed leaf page is, byte for
-/// byte, an ordinary table-leaf page until something overwrites it, so the
-/// exact same header/cell-pointer-array/overflow-chain handling the live
-/// read path relies on (including its own per-cell skip-and-continue and
-/// payload-length sanity check) applies without changes.
+/// Reuses [`read_leaf_cells_claiming`] unmodified: a freed leaf page is, byte
+/// for byte, an ordinary table-leaf page until something overwrites it, so
+/// the exact same header/cell-pointer-array/overflow-chain handling the live
+/// read path relies on (including its own per-cell skip-and-continue,
+/// payload-length sanity check and one-owner-per-overflow-page rule, shared
+/// across every freed page of this scan) applies without changes.
 pub(crate) fn recover_freelist_rows(db: &SqliteDb, table: &str) -> ForensicResult<(Vec<RecoveredRow>, RecoveryStats)> {
     let handle = SqliteDb::table(db, table)?;
     let columns = handle.internal_columns();
@@ -102,6 +103,7 @@ pub(crate) fn recover_freelist_rows(db: &SqliteDb, table: &str) -> ForensicResul
     let (candidate_pages, mut stats) = freelist_leaf_pages(db);
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
+    let mut overflow_claimed = HashSet::new();
     for page_no in candidate_pages {
         // A well-formed freelist never lists the same leaf page twice, but
         // a crafted file could, to inflate the scan -- dedupe defensively.
@@ -115,7 +117,8 @@ pub(crate) fn recover_freelist_rows(db: &SqliteDb, table: &str) -> ForensicResul
         // overflow page) -- `read_leaf_cells` itself is the check for
         // that; a page that fails it just isn't a candidate for *this*
         // recovery source, not an error.
-        let Ok(page_cells) = read_leaf_cells(reader, page_size, usable_size, page_no) else {
+        let Ok(page_cells) = read_leaf_cells_claiming(reader, page_size, usable_size, page_no, &mut overflow_claimed)
+        else {
             continue;
         };
         stats.candidates_found += page_cells.cells.len();
