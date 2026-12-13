@@ -161,14 +161,28 @@ fn local_payload_len(usable_size: i64, payload_len: i64) -> i64 {
     if k <= max_local { k } else { m }
 }
 
+/// What the cells of one leaf page may still take. Cells on a well-formed page never overlap, and
+/// every overflow page belongs to exactly one cell; evidence can break both (many cell pointers
+/// naming the same cell, or many cells naming the same overflow chain), and each repeat would copy
+/// the same bytes again, so one page could yield thousands of times its own size.
+struct CellBudget {
+    /// Bytes of the page's cell-content area not yet taken by a decoded cell.
+    on_page_left: usize,
+    /// Overflow pages already taken by a cell of this page.
+    overflow_pages: HashSet<u32>,
+}
+
 /// Follow an overflow-page chain, collecting `remaining` more payload bytes
-/// beyond what a cell already holds locally.
+/// beyond what a cell already holds locally. A page the chain already
+/// visited, or that another cell of the same leaf page took, ends it with an
+/// error.
 fn read_overflow_chain(
     reader: &dyn PageReader,
     page_size: u32,
     usable_size: u32,
     first_page: u32,
     mut remaining: usize,
+    taken: &mut HashSet<u32>,
 ) -> ForensicResult<Vec<u8>> {
     // `remaining` is derived from an evidence-controlled payload length
     // (see `read_one_cell`'s own sanity check on it), but cap the up-front
@@ -176,13 +190,12 @@ fn read_overflow_chain(
     // against a crafted length slipping past that check.
     let mut out = Vec::with_capacity(remaining.min(reader.total_size()));
     let mut page_no = first_page;
-    let mut visited = HashSet::new();
     let chunk = usable_size as usize - 4;
     while remaining > 0 {
-        if page_no == 0 || !visited.insert(page_no) {
+        if page_no == 0 || !taken.insert(page_no) {
             return Err(ForensicError::invalid_format(
                 "SQLite",
-                "SQLite overflow chain: truncated or cyclic",
+                "SQLite overflow chain: truncated, cyclic, or shared with another cell",
             ));
         }
         let page = reader.read_page(page_offset(page_no, page_size), page_size as usize)?;
@@ -225,6 +238,7 @@ fn read_one_cell(
     cell_ptr_start: usize,
     cell_ptr_end: usize,
     i: usize,
+    budget: &mut CellBudget,
 ) -> ForensicResult<LeafCell> {
     let entry = cell_ptr_start + i * 2;
     if entry + 2 > page.len() {
@@ -274,8 +288,16 @@ fn read_one_cell(
         ));
     }
     let local = &page[body_start..body_start + local_len];
+    let overflows = local_len as i64 != payload_len;
+    let footprint = n1 + n2 + local_len + if overflows { 4 } else { 0 };
+    if footprint > budget.on_page_left {
+        return Err(ForensicError::invalid_format(
+            "SQLite",
+            "SQLite leaf cell: overlaps cells already read from the page",
+        ));
+    }
 
-    let payload = if local_len as i64 == payload_len {
+    let payload = if !overflows {
         local.to_vec()
     } else {
         let overflow_ptr_off = body_start + local_len;
@@ -300,9 +322,11 @@ fn read_one_cell(
             usable_size,
             overflow_page,
             remaining,
+            &mut budget.overflow_pages,
         )?);
         full
     };
+    budget.on_page_left -= footprint;
     Ok(LeafCell { rowid, payload })
 }
 
@@ -334,8 +358,21 @@ pub fn read_leaf_cells(
 
     let mut cells = Vec::with_capacity(num_cells.min(page.len()));
     let mut skipped = 0usize;
+    let mut budget = CellBudget {
+        on_page_left: page.len().saturating_sub(cell_ptr_end),
+        overflow_pages: HashSet::new(),
+    };
     for i in 0..num_cells {
-        match read_one_cell(reader, page_size, usable_size, &page, cell_ptr_start, cell_ptr_end, i) {
+        match read_one_cell(
+            reader,
+            page_size,
+            usable_size,
+            &page,
+            cell_ptr_start,
+            cell_ptr_end,
+            i,
+            &mut budget,
+        ) {
             Ok(cell) => cells.push(cell),
             Err(_) => skipped += 1,
         }
@@ -423,6 +460,104 @@ mod tests {
         let walk = leaf_pages(&reader, 512, 99).unwrap();
         assert!(walk.leaves.is_empty());
         assert!(walk.truncated);
+    }
+
+    /// `pages` 512-byte pages, page 1 starting with a file header.
+    fn blank_db(pages: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; 512 * pages];
+        buf[0..16].copy_from_slice(crate::sqlite::format::MAGIC);
+        buf[16..18].copy_from_slice(&512u16.to_be_bytes());
+        buf
+    }
+
+    #[test]
+    fn leaf_pages_stops_at_a_child_pointer_back_to_an_ancestor() {
+        // Page 1: an interior page whose one cell points at leaf page 2 and whose right-most
+        // pointer points back at page 1 itself. The walk must end, keep page 2, and say it stopped.
+        let mut db = blank_db(2);
+        let ho = HEADER_SIZE;
+        db[ho] = PAGE_TYPE_INTERIOR_TABLE;
+        db[ho + 3..ho + 5].copy_from_slice(&1u16.to_be_bytes());
+        db[ho + 8..ho + 12].copy_from_slice(&1u32.to_be_bytes());
+        db[ho + 12..ho + 14].copy_from_slice(&500u16.to_be_bytes());
+        db[500..504].copy_from_slice(&2u32.to_be_bytes());
+        db[504] = 1; // the cell's rowid key
+        db[512] = PAGE_TYPE_LEAF_TABLE;
+        let walk = leaf_pages(&SliceReader::new(db), 512, 1).unwrap();
+        assert_eq!(walk.leaves, vec![2]);
+        assert!(walk.truncated);
+    }
+
+    #[test]
+    fn an_overflow_chain_that_loops_skips_the_cell() {
+        // A 1000-byte payload keeps 39 bytes on a 512-byte page and continues on page 2, whose
+        // next-page pointer is page 2 again: the chain must end with the cell skipped.
+        let mut db = blank_db(3);
+        let ho = HEADER_SIZE;
+        db[ho] = PAGE_TYPE_LEAF_TABLE;
+        db[ho + 3..ho + 5].copy_from_slice(&1u16.to_be_bytes());
+        db[ho + 8..ho + 10].copy_from_slice(&400u16.to_be_bytes());
+        let mut cell = encode_varint(1000);
+        cell.extend(encode_varint(1));
+        cell.extend([0u8; 39]);
+        cell.extend(2u32.to_be_bytes());
+        db[400..400 + cell.len()].copy_from_slice(&cell);
+        db[512..516].copy_from_slice(&2u32.to_be_bytes());
+        let result = read_leaf_cells(&SliceReader::new(db), 512, 512, 1).unwrap();
+        assert_eq!((result.cells.len(), result.skipped), (0, 1));
+    }
+
+    #[test]
+    fn cell_pointers_sharing_one_cell_do_not_multiply_its_payload() {
+        // One 65536-byte page: 20000 cell pointers all naming the same 3000-byte cell. Read as
+        // 20000 rows, 64 KiB of evidence became 60 MB held at once (and a page of 32764 pointers
+        // to a 65 KB cell, 2 GB). Cells on a real page never overlap: what one page yields is
+        // bounded by its cell-content area, and the rest are skipped.
+        const PAGE: usize = 65536;
+        const POINTERS: usize = 20_000;
+        let mut db = vec![0u8; PAGE];
+        db[0..16].copy_from_slice(crate::sqlite::format::MAGIC);
+        db[16..18].copy_from_slice(&1u16.to_be_bytes());
+        let ho = HEADER_SIZE;
+        db[ho] = PAGE_TYPE_LEAF_TABLE;
+        db[ho + 3..ho + 5].copy_from_slice(&(POINTERS as u16).to_be_bytes());
+        let cell_off = 60_000u16;
+        for i in 0..POINTERS {
+            let at = ho + 8 + i * 2;
+            db[at..at + 2].copy_from_slice(&cell_off.to_be_bytes());
+        }
+        let mut cell = encode_varint(3000);
+        cell.extend(encode_varint(1));
+        cell.extend([0x41u8; 3000]);
+        db[cell_off as usize..cell_off as usize + cell.len()].copy_from_slice(&cell);
+        let result = read_leaf_cells(&SliceReader::new(db), PAGE as u32, PAGE as u32, 1).unwrap();
+        let held: usize = result.cells.iter().map(|c| c.payload.len()).sum();
+        assert!(held <= PAGE, "{held} payload bytes from one {PAGE}-byte page");
+        // The cell-content area left after 20000 pointers holds 8 cells of this size.
+        assert_eq!((result.cells.len(), result.skipped), (8, POINTERS - 8));
+    }
+
+    #[test]
+    fn two_cells_on_a_page_cannot_share_overflow_pages() {
+        // Two cells whose overflow chains both start at page 2: every overflow page belongs to one
+        // cell, so the second is skipped instead of copying the chain again.
+        let mut db = blank_db(3);
+        let ho = HEADER_SIZE;
+        db[ho] = PAGE_TYPE_LEAF_TABLE;
+        db[ho + 3..ho + 5].copy_from_slice(&2u16.to_be_bytes());
+        db[ho + 8..ho + 10].copy_from_slice(&300u16.to_be_bytes());
+        db[ho + 10..ho + 12].copy_from_slice(&400u16.to_be_bytes());
+        for (at, rowid) in [(300usize, 1), (400, 2)] {
+            // 600 bytes: 92 on the page, the other 508 fill page 2 (next pointer 0).
+            let mut cell = encode_varint(600);
+            cell.extend(encode_varint(rowid));
+            cell.extend([0u8; 92]);
+            cell.extend(2u32.to_be_bytes());
+            db[at..at + cell.len()].copy_from_slice(&cell);
+        }
+        let result = read_leaf_cells(&SliceReader::new(db), 512, 512, 1).unwrap();
+        assert_eq!((result.cells.len(), result.skipped), (1, 1));
+        assert_eq!(result.cells[0].payload.len(), 600);
     }
 
     #[test]

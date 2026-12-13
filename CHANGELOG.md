@@ -56,6 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replayed database now ends at the last page the log or the database file
   holds; the shortfall is reported in the new `WalReplay::unbacked_pages`
   and logged.
+- A leaf page's cells were read independently, so many cell pointers naming
+  the same cell, or many cells naming the same overflow chain, copied the
+  same bytes once per pointer: one 64 KiB page could yield 2 GB of rows held
+  at once. The cells of a page now share its cell-content area and every
+  overflow page belongs to one cell; a cell that overlaps one already read is
+  skipped and counted in `skipped`, like any other malformed cell.
 - A crafted cell `payload_len` could drive an unbounded allocation before
   any bounds check ran; it is now capped against the source's total size.
 - One malformed leaf page or cell could abort the entire table scan (or the

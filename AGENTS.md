@@ -47,7 +47,10 @@ comment, and the "a SQLite parser is not a Chromium parser" note on
   `read_leaf_cells` returns a [`LeafPageCells`] (`cells`, `skipped: usize`);
   a claimed cell payload length is also capped at the source's total size
   before it drives an allocation (an evidence-controlled length is otherwise
-  unbounded up to `i64::MAX`).
+  unbounded up to `i64::MAX`). The cells of one leaf page share a budget
+  (`CellBudget`): together they take at most the page's cell-content area,
+  and an overflow page belongs to one cell only, so duplicate or overlapping
+  cell pointers can't make a page yield many times its own size.
 - [src/sqlite/schema.rs](src/sqlite/schema.rs) — turns a `sqlite_schema` row's
   `sql` text (`CREATE TABLE ...`) into column definitions, via a small
   quote/paren-aware scanner rather than a real SQL grammar. Detects both the
