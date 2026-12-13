@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WAL replay trusted the last commit frame's database size as the readable
+  size of the database. A damaged or crafted log claiming up to 2^32 - 1
+  pages (2 TiB at 512-byte pages) made every size-derived bound meaningless,
+  so a cell could claim a terabyte payload and size a buffer for it. The
+  replayed database now ends at the last page the log or the database file
+  holds; the shortfall is reported in the new `WalReplay::unbacked_pages`
+  and logged.
 - A crafted cell `payload_len` could drive an unbounded allocation before
   any bounds check ran; it is now capped against the source's total size.
 - One malformed leaf page or cell could abort the entire table scan (or the

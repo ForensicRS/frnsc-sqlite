@@ -79,6 +79,11 @@ pub struct WalReplay {
     pub pages: usize,
     /// The database size, in pages, after the last commit; `None` when nothing committed.
     pub database_pages: Option<u32>,
+    /// Pages at the end of [`Self::database_pages`] that neither the log nor the database file
+    /// holds. The commit frame's size field is a claim: a damaged or crafted one can name up to
+    /// 2^32 - 1 pages. The replayed database ends at the last page something holds, so this many
+    /// claimed pages are not readable; `0` for a consistent log.
+    pub unbacked_pages: u32,
     /// Bytes of the log after the last valid frame.
     pub trailing_bytes: usize,
     pub end: WalEnd,
@@ -171,6 +176,7 @@ impl WalOverlay {
             superseded_frames: 0,
             pages: 0,
             database_pages: None,
+            unbacked_pages: 0,
             trailing_bytes: 0,
             end: WalEnd::EndOfLog,
         };
@@ -219,7 +225,23 @@ impl WalOverlay {
         }
         replay.pages = frames.len();
         let total_size = match replay.database_pages {
-            Some(pages) => pages as usize * page,
+            Some(pages) => {
+                // The claimed size is read only as far as some page backs it: the database file's
+                // own pages, or the highest page the log commits. A size past both would make every
+                // size-derived bound downstream (a cell's payload length, a scan's page cap)
+                // meaningless, and every page in the gap is unreadable anyway.
+                let main_pages = main.total_size().div_ceil(page);
+                let log_pages = frames.keys().copied().max().unwrap_or(0) as usize;
+                let backed = (pages as usize).min(main_pages.max(log_pages));
+                replay.unbacked_pages = pages - backed as u32;
+                if replay.unbacked_pages > 0 {
+                    forensic_rs::warn!(
+                        "SQLite WAL: the last commit claims {pages} pages but only {backed} are held by \
+                         the log or the database file; the replayed database ends at page {backed}"
+                    );
+                }
+                backed * page
+            }
             None => main.total_size(),
         };
         Ok(Self {
@@ -345,6 +367,27 @@ mod tst {
         assert_eq!(o.total_size(), 4 * PAGE as usize);
         assert_eq!(page(&o, 4), 40);
         assert!(o.read_page(4 * PAGE as usize, 1).is_err());
+    }
+
+    #[test]
+    fn a_commit_claiming_pages_nothing_holds_does_not_inflate_the_database() {
+        // R6: the commit frame's database size is evidence. 2^32 - 1 pages of 512 bytes is 2 TiB:
+        // used as the readable size it let a cell claim a terabyte payload and size a buffer for it.
+        let o = overlay(wal(true, (1, 2), &[(2, u32::MAX, 20)])).unwrap();
+        assert_eq!(
+            o.total_size(),
+            3 * PAGE as usize,
+            "the database file's 3 pages, no more"
+        );
+        let r = o.replay();
+        assert_eq!(r.database_pages, Some(u32::MAX));
+        assert_eq!(r.unbacked_pages, u32::MAX - 3);
+        assert_eq!(page(&o, 2), 20);
+        // A frame past the database file's end still backs the size up to that page.
+        let o = overlay(wal(true, (1, 2), &[(6, u32::MAX, 60)])).unwrap();
+        assert_eq!(o.total_size(), 6 * PAGE as usize);
+        assert_eq!(page(&o, 6), 60);
+        assert_eq!(o.replay().unbacked_pages, u32::MAX - 6);
     }
 
     #[test]
