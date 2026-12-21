@@ -12,6 +12,7 @@
 //! Schema reference (stable across Chrome/Edge/Chromium versions for the
 //! columns read here): `chromium/src/components/history/core/browser/history_database.cc`.
 
+use crate::artifacts::TableScan;
 use forensic_rs::err::ForensicResult;
 use forensic_rs::traits::db::{ForensicDb, ForensicRows};
 use forensic_rs::utils::time::ForensicTimestamp;
@@ -70,13 +71,19 @@ fn webkit_timestamp(micros: i64) -> Option<ForensicTimestamp> {
     }
 }
 
-/// Read every row of the `urls` table.
+/// Read every row of the `urls` table. Drops the note of an incomplete scan: use
+/// [`scan_urls`] to keep it.
 pub fn read_urls(db: &dyn ForensicDb) -> ForensicResult<Vec<UrlRecord>> {
+    Ok(scan_urls(db)?.records)
+}
+
+/// [`read_urls`], with what the walk over the table lost.
+pub fn scan_urls(db: &dyn ForensicDb) -> ForensicResult<TableScan<UrlRecord>> {
     let table = db.table("urls")?;
     let mut rows = table.iter_rows()?;
-    let mut out = Vec::new();
+    let mut out = TableScan::empty();
     while rows.next()? {
-        out.push(UrlRecord {
+        out.records.push(UrlRecord {
             id: read_i64(rows.as_ref(), "id"),
             url: read_str(rows.as_ref(), "url"),
             title: read_str(rows.as_ref(), "title"),
@@ -86,17 +93,24 @@ pub fn read_urls(db: &dyn ForensicDb) -> ForensicResult<Vec<UrlRecord>> {
             hidden: read_bool(rows.as_ref(), "hidden"),
         });
     }
+    out.note("urls", rows.as_ref());
     Ok(out)
 }
 
-/// Read every row of the `visits` table.
+/// Read every row of the `visits` table. Drops the note of an incomplete scan: use
+/// [`scan_visits`] to keep it.
 pub fn read_visits(db: &dyn ForensicDb) -> ForensicResult<Vec<VisitRecord>> {
+    Ok(scan_visits(db)?.records)
+}
+
+/// [`read_visits`], with what the walk over the table lost.
+pub fn scan_visits(db: &dyn ForensicDb) -> ForensicResult<TableScan<VisitRecord>> {
     let table = db.table("visits")?;
     let mut rows = table.iter_rows()?;
-    let mut out = Vec::new();
+    let mut out = TableScan::empty();
     while rows.next()? {
         let from_visit = read_i64(rows.as_ref(), "from_visit");
-        out.push(VisitRecord {
+        out.records.push(VisitRecord {
             id: read_i64(rows.as_ref(), "id"),
             url_id: read_i64(rows.as_ref(), "url"),
             visit_time: webkit_timestamp(read_i64(rows.as_ref(), "visit_time")),
@@ -105,6 +119,7 @@ pub fn read_visits(db: &dyn ForensicDb) -> ForensicResult<Vec<VisitRecord>> {
             visit_duration: read_i64(rows.as_ref(), "visit_duration"),
         });
     }
+    out.note("visits", rows.as_ref());
     Ok(out)
 }
 

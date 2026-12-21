@@ -17,6 +17,7 @@ use forensic_rs::err::ForensicResult;
 use forensic_rs::prelude::*;
 use forensic_rs::traits::db::{ForensicDb, ForensicRows};
 
+use crate::artifacts::TableScan;
 use crate::artifacts::discovery::{discover, is_database, open_database};
 
 /// The ForensicArtifacts definition of `places.sqlite`, which this parser reads.
@@ -128,14 +129,20 @@ pub fn visit_type_name(visit_type: i64) -> &'static str {
     }
 }
 
-/// Every `moz_places` row.
+/// Every `moz_places` row. Drops the note of an incomplete scan: use
+/// [`scan_places`] to keep it.
 pub fn read_places(db: &dyn ForensicDb) -> ForensicResult<Vec<Place>> {
+    Ok(scan_places(db)?.records)
+}
+
+/// [`read_places`], with what the walk lost.
+pub fn scan_places(db: &dyn ForensicDb) -> ForensicResult<TableScan<Place>> {
     let table = db.table("moz_places")?;
     let mut rows = table.iter_rows()?;
-    let mut out = Vec::new();
+    let mut out = TableScan::empty();
     while rows.next()? {
         let r = rows.as_ref();
-        out.push(Place {
+        out.records.push(Place {
             id: opt_i64(r, "id").unwrap_or_default(),
             url: opt_str(r, "url"),
             title: opt_str(r, "title"),
@@ -145,18 +152,25 @@ pub fn read_places(db: &dyn ForensicDb) -> ForensicResult<Vec<Place>> {
             last_visit_date_raw: opt_i64(r, "last_visit_date"),
         });
     }
+    out.note("moz_places", rows.as_ref());
     Ok(out)
 }
 
-/// Every `moz_historyvisits` row.
+/// Every `moz_historyvisits` row. Drops the note of an incomplete scan: use
+/// [`scan_visits`] to keep it.
 pub fn read_visits(db: &dyn ForensicDb) -> ForensicResult<Vec<Visit>> {
+    Ok(scan_visits(db)?.records)
+}
+
+/// [`read_visits`], with what the walk lost.
+pub fn scan_visits(db: &dyn ForensicDb) -> ForensicResult<TableScan<Visit>> {
     let table = db.table("moz_historyvisits")?;
     let has_session = table.columns().iter().any(|c| c.name == "session");
     let mut rows = table.iter_rows()?;
-    let mut out = Vec::new();
+    let mut out = TableScan::empty();
     while rows.next()? {
         let r = rows.as_ref();
-        out.push(Visit {
+        out.records.push(Visit {
             id: opt_i64(r, "id").unwrap_or_default(),
             place_id: opt_i64(r, "place_id"),
             from_visit: opt_i64(r, "from_visit").filter(|&v| v != 0),
@@ -165,6 +179,7 @@ pub fn read_visits(db: &dyn ForensicDb) -> ForensicResult<Vec<Visit>> {
             session: if has_session { opt_i64(r, "session") } else { None },
         });
     }
+    out.note("moz_historyvisits", rows.as_ref());
     Ok(out)
 }
 
@@ -181,12 +196,19 @@ fn json_int(json: &str, key: &str) -> Option<i64> {
 }
 
 /// Every download the `downloads/*` annotations describe, by place. A database without
-/// `moz_annos` (or without download annotations) has none.
+/// `moz_annos` (or without download annotations) has none. Drops the note of an incomplete scan: use
+/// [`scan_downloads`] to keep it.
 pub fn read_downloads(db: &dyn ForensicDb) -> ForensicResult<Vec<Download>> {
+    Ok(scan_downloads(db)?.records)
+}
+
+/// [`read_downloads`], with what the walk lost.
+pub fn scan_downloads(db: &dyn ForensicDb) -> ForensicResult<TableScan<Download>> {
     let tables = db.list_tables()?;
     if !tables.iter().any(|t| t == "moz_annos") || !tables.iter().any(|t| t == "moz_anno_attributes") {
-        return Ok(Vec::new());
+        return Ok(TableScan::empty());
     }
+    let mut out = TableScan::empty();
     let mut names: BTreeMap<i64, String> = BTreeMap::new();
     {
         let table = db.table("moz_anno_attributes")?;
@@ -196,6 +218,7 @@ pub fn read_downloads(db: &dyn ForensicDb) -> ForensicResult<Vec<Download>> {
                 names.insert(id, name);
             }
         }
+        out.note("moz_anno_attributes", rows.as_ref());
     }
     let mut downloads: BTreeMap<i64, Download> = BTreeMap::new();
     let table = db.table("moz_annos")?;
@@ -233,7 +256,9 @@ pub fn read_downloads(db: &dyn ForensicDb) -> ForensicResult<Vec<Download>> {
             _ => {}
         }
     }
-    Ok(downloads.into_values().collect())
+    out.note("moz_annos", rows.as_ref());
+    out.records = downloads.into_values().collect();
+    Ok(out)
 }
 
 /// [`ArtifactParserFactory`] emitting one [`ForensicData`] per visit, place and download of
@@ -337,31 +362,42 @@ impl ArtifactParserFactory for FirefoxHistoryParserFactory {
                 definition: found.definition,
             };
             let mint = || source.mint(acquisition, Recovery::Allocated);
-            let places = match read_places(&db) {
-                Ok(places) => places,
+            let places = match scan_places(&db) {
+                Ok(scan) => {
+                    out.extend(scan.errors(&path_str).map(Err));
+                    scan.records
+                }
                 Err(e) => {
                     out.push(Err(e.with_path(path_str.clone())));
                     Vec::new()
                 }
             };
             let urls: BTreeMap<i64, &Place> = places.iter().map(|p| (p.id, p)).collect();
-            match read_visits(&db) {
-                Ok(visits) => out.extend(visits.into_iter().map(|v| {
-                    Ok(visit_record(
-                        &context,
-                        mint(),
-                        urls.get(&v.place_id.unwrap_or(-1)).copied(),
-                        v,
-                    ))
-                })),
+            match scan_visits(&db) {
+                Ok(scan) => {
+                    let errors: Vec<_> = scan.errors(&path_str).map(Err).collect();
+                    out.extend(scan.records.into_iter().map(|v| {
+                        Ok(visit_record(
+                            &context,
+                            mint(),
+                            urls.get(&v.place_id.unwrap_or(-1)).copied(),
+                            v,
+                        ))
+                    }));
+                    out.extend(errors);
+                }
                 Err(e) => out.push(Err(e.with_path(path_str.clone()))),
             }
-            match read_downloads(&db) {
-                Ok(downloads) => out.extend(
-                    downloads
-                        .into_iter()
-                        .map(|d| Ok(download_record(&context, mint(), urls.get(&d.place_id).copied(), d))),
-                ),
+            match scan_downloads(&db) {
+                Ok(scan) => {
+                    let errors: Vec<_> = scan.errors(&path_str).map(Err).collect();
+                    out.extend(
+                        scan.records
+                            .into_iter()
+                            .map(|d| Ok(download_record(&context, mint(), urls.get(&d.place_id).copied(), d))),
+                    );
+                    out.extend(errors);
+                }
                 Err(e) => out.push(Err(e.with_path(path_str.clone()))),
             }
             out.extend(places.iter().map(|p| Ok(place_record(&context, mint(), p))));

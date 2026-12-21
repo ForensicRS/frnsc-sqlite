@@ -28,6 +28,7 @@ use forensic_rs::prelude::*;
 use forensic_rs::traits::db::{ForensicDb, ForensicRows, ForensicValue};
 use serde_json::Value;
 
+use crate::artifacts::TableScan;
 use crate::artifacts::discovery::{discover, is_database, open_database};
 
 /// The ForensicArtifacts definition of `ActivitiesCache.db`, which this parser reads.
@@ -165,14 +166,14 @@ pub fn application(app_id: &str) -> Option<(String, String)> {
         .map(|(p, a)| (p.to_string(), a.to_string()))
 }
 
-fn read_rows(db: &dyn ForensicDb, table: Table) -> ForensicResult<Vec<Activity>> {
+fn scan_rows(db: &dyn ForensicDb, table: Table) -> ForensicResult<TableScan<Activity>> {
     let t = db.table(table.as_str())?;
     let mut rows = t.iter_rows()?;
-    let mut out = Vec::new();
+    let mut out = TableScan::empty();
     while rows.next()? {
         let r = rows.as_ref();
         let operation = table == Table::ActivityOperation;
-        out.push(Activity {
+        out.records.push(Activity {
             table,
             id: opt_bytes(r, "Id"),
             operation_order: if operation { opt_i64(r, "OperationOrder") } else { None },
@@ -195,20 +196,33 @@ fn read_rows(db: &dyn ForensicDb, table: Table) -> ForensicResult<Vec<Activity>>
             created_in_cloud: opt_i64(r, "CreatedInCloud"),
         });
     }
+    out.note(table.as_str(), rows.as_ref());
     Ok(out)
 }
 
-/// Every `Activity` row.
+/// Every `Activity` row. Drops the note of an incomplete scan: use [`scan_activities`] to
+/// keep it.
 pub fn read_activities(db: &dyn ForensicDb) -> ForensicResult<Vec<Activity>> {
-    read_rows(db, Table::Activity)
+    Ok(scan_activities(db)?.records)
 }
 
-/// Every `ActivityOperation` row; none for a database without the table.
+/// [`read_activities`], with what the walk over the table lost.
+pub fn scan_activities(db: &dyn ForensicDb) -> ForensicResult<TableScan<Activity>> {
+    scan_rows(db, Table::Activity)
+}
+
+/// Every `ActivityOperation` row; none for a database without the table. Drops the note of
+/// an incomplete scan: use [`scan_operations`] to keep it.
 pub fn read_operations(db: &dyn ForensicDb) -> ForensicResult<Vec<Activity>> {
+    Ok(scan_operations(db)?.records)
+}
+
+/// [`read_operations`], with what the walk over the table lost.
+pub fn scan_operations(db: &dyn ForensicDb) -> ForensicResult<TableScan<Activity>> {
     if !db.list_tables()?.iter().any(|t| t == "ActivityOperation") {
-        return Ok(Vec::new());
+        return Ok(TableScan::empty());
     }
-    read_rows(db, Table::ActivityOperation)
+    scan_rows(db, Table::ActivityOperation)
 }
 
 /// The account a database belongs to, from its `L.<user>` directory (local accounts only).
@@ -313,12 +327,17 @@ impl ArtifactParserFactory for ActivitiesCacheParserFactory {
                 found_by: found.found_by,
                 definition: found.definition,
             };
-            for rows in [read_activities(&db), read_operations(&db)] {
-                match rows {
-                    Ok(rows) => out.extend(
-                        rows.into_iter()
-                            .map(|a| Ok(record(&context, source.mint(acquisition, Recovery::Allocated), a))),
-                    ),
+            for scan in [scan_activities(&db), scan_operations(&db)] {
+                match scan {
+                    Ok(scan) => {
+                        let errors: Vec<_> = scan.errors(&path_str).map(Err).collect();
+                        out.extend(
+                            scan.records
+                                .into_iter()
+                                .map(|a| Ok(record(&context, source.mint(acquisition, Recovery::Allocated), a))),
+                        );
+                        out.extend(errors);
+                    }
                     Err(e) => out.push(Err(e.with_path(path_str.clone()))),
                 }
             }

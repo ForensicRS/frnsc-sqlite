@@ -18,7 +18,8 @@ use forensic_rs::err::ForensicResult;
 use forensic_rs::provenance::{Locus, Recovery};
 use forensic_rs::recovery::RecoveryReport;
 use forensic_rs::traits::db::{
-    ForensicColumnDef, ForensicColumnType, ForensicDb, ForensicRows, ForensicTable, ForensicValueRef, RecoverRows,
+    ForensicColumnDef, ForensicColumnType, ForensicDb, ForensicRows, ForensicTable, ForensicValueRef, IncompleteScan,
+    RecoverRows,
 };
 
 use crate::sqlite::db::{RowIter, SqliteDb, Table};
@@ -134,6 +135,10 @@ impl<'db> ForensicRows for SqliteRows<'db> {
             forensic_rs::err::ForensicError::missing_data("column", format!("column index {i} out of range").into())
         })?;
         Ok(value.as_ref())
+    }
+
+    fn incomplete_scan(&self) -> Option<IncompleteScan> {
+        IncompleteScan::from_counts(self.inner.skipped() as u64, self.inner.scan_truncated())
     }
 
     /// The current row's `(leaf page, cell slot)` address, so a recovered

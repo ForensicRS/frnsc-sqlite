@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An incomplete scan is now visible to whoever reads through `ForensicDb`: `SqliteDb` cursors
+  implement `ForensicRows::incomplete_scan` (needs the forensic-rs that has it). Until now the
+  skipped and truncated counts existed only on the concrete `RowIter`, so a damaged table
+  with one readable row looked like a table with one row.
+- `BrowserHistoryParserFactory`, `FirefoxHistoryParserFactory` and
+  `ActivitiesCacheParserFactory` put a `Corrupt` error in their record stream for every table
+  they could not read whole, after its records, and one for a damaged `sqlite_schema`.
+- `scan_urls`, `scan_visits`, `scan_places`, `scan_downloads`, `scan_activities`,
+  `scan_operations` (and Firefox's `scan_visits`), returning `TableScan { records, incomplete }`.
+  The `read_*` functions are unchanged and drop the note.
+- `SqliteDb::schema_scan_incomplete`: damage to the schema, leaving out tables this crate does
+  not read (`WITHOUT ROWID`, virtual).
+
 - `ForensicRows::locus()` on the `forensic_rs::traits::db` bridge, returning
   `Locus::Record { page, slot }` for every row read from a `SqliteDb` table.
 - `BrowserHistoryParserFactory` now declares a

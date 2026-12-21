@@ -7,3 +7,6 @@
 
 pub mod artifacts;
 pub mod sqlite;
+
+#[cfg(test)]
+mod test_db;

@@ -1,6 +1,6 @@
 use forensic_rs::prelude::*;
 
-use crate::artifacts::browser_history::{UrlRecord, VisitRecord, read_urls, read_visits};
+use crate::artifacts::browser_history::{UrlRecord, VisitRecord, scan_urls, scan_visits};
 use crate::artifacts::discovery::{discover, is_database, open_database};
 
 const WHO: &str = "BrowserHistoryParserFactory";
@@ -207,19 +207,28 @@ impl ArtifactParserFactory for BrowserHistoryParserFactory {
             // Read independently: a failure in `visits` must not throw
             // away the `urls` this same file already yielded, and
             // vice versa.
-            match read_urls(&db) {
-                Ok(urls) => records.extend(
-                    urls.into_iter()
-                        .map(|url| Ok(attribute(map_url(&host, &source, acquisition, url)))),
-                ),
+            match scan_urls(&db) {
+                Ok(scan) => {
+                    let errors: Vec<_> = scan.errors(&path_str).map(Err).collect();
+                    records.extend(
+                        scan.records
+                            .into_iter()
+                            .map(|url| Ok(attribute(map_url(&host, &source, acquisition, url)))),
+                    );
+                    records.extend(errors);
+                }
                 Err(e) => records.push(Err(e.with_path(path_str.clone()))),
             }
-            match read_visits(&db) {
-                Ok(visits) => records.extend(
-                    visits
-                        .into_iter()
-                        .map(|visit| Ok(attribute(map_visit(&host, &source, acquisition, visit)))),
-                ),
+            match scan_visits(&db) {
+                Ok(scan) => {
+                    let errors: Vec<_> = scan.errors(&path_str).map(Err).collect();
+                    records.extend(
+                        scan.records
+                            .into_iter()
+                            .map(|visit| Ok(attribute(map_visit(&host, &source, acquisition, visit)))),
+                    );
+                    records.extend(errors);
+                }
                 Err(e) => records.push(Err(e.with_path(path_str))),
             }
         }

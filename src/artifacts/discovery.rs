@@ -143,6 +143,20 @@ pub(crate) fn open_database(
     who: &'static str,
     errors: &mut Vec<ForensicError>,
 ) -> ForensicResult<SqliteDb> {
+    let db = open_with_log(fs, path, who, errors)?;
+    // A damaged schema can lose a whole table, which would then read as "not this artifact".
+    if let Some(note) = db.schema_scan_incomplete() {
+        errors.push(note.into_error("SQLite", "schema").with_path(path.to_string()));
+    }
+    Ok(db)
+}
+
+fn open_with_log(
+    fs: &dyn FileSystem,
+    path: &FPathBuf,
+    who: &'static str,
+    errors: &mut Vec<ForensicError>,
+) -> ForensicResult<SqliteDb> {
     let path_str = path.to_string();
     let open = || {
         fs.open(path.as_path())

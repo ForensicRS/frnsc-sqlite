@@ -21,7 +21,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use forensic_rs::err::{ForensicError, ForensicResult};
-use forensic_rs::traits::db::{ForensicColumnDef, ForensicValue};
+use forensic_rs::traits::db::{ForensicColumnDef, ForensicValue, IncompleteScan};
 
 use crate::sqlite::btree::{LeafCell, leaf_pages, read_leaf_cells_claiming};
 use crate::sqlite::format::{HEADER_SIZE, Header};
@@ -79,6 +79,9 @@ struct Catalog {
     /// the point it's skipped; this is a cheap summary for a caller that
     /// wants to know a scan wasn't perfectly clean without trawling logs.
     skipped_rows: usize,
+    /// The part of [`Self::skipped_rows`] that is not damage: tables this crate does not
+    /// read (virtual, `WITHOUT ROWID`, a `CREATE TABLE` it cannot parse).
+    unsupported_rows: usize,
     /// The `sqlite_schema` b-tree walk itself stopped early (a cyclic or
     /// out-of-range page reference) -- some tables may be missing
     /// entirely, not just individually malformed.
@@ -105,6 +108,7 @@ impl Catalog {
 
         let mut tables = Vec::new();
         let mut skipped_rows = 0usize;
+        let mut unsupported_rows = 0usize;
         let mut overflow_claimed = HashSet::new();
         for leaf in walk.leaves {
             // One unreadable leaf page must not take down the whole
@@ -158,6 +162,16 @@ impl Catalog {
                 // `0` means the table is a view/virtual table with no
                 // b-tree of its own; anything else out of `1..=page_count`
                 // is not a page this database actually has.
+                if *root_page == 0
+                    && matches!(&values[4], RecordValue::Text(sql) if decode_text(sql, header.text_encoding)
+                        .trim_start()
+                        .to_ascii_uppercase()
+                        .starts_with("CREATE VIRTUAL"))
+                {
+                    skipped_rows += 1;
+                    unsupported_rows += 1;
+                    continue;
+                }
                 if *root_page <= 0 || *root_page as u64 > page_count {
                     forensic_rs::debug!("SQLite: table '{name}' has an out-of-range root page ({root_page}), skipping");
                     skipped_rows += 1;
@@ -173,6 +187,7 @@ impl Catalog {
                          doesn't read; skipping"
                     );
                     skipped_rows += 1;
+                    unsupported_rows += 1;
                     continue;
                 }
                 let columns = match parse_create_table(&sql) {
@@ -182,6 +197,7 @@ impl Catalog {
                             "SQLite: table '{name}': CREATE TABLE could not be parsed ({e}); columns unknown"
                         );
                         skipped_rows += 1;
+                        unsupported_rows += 1;
                         Vec::new()
                     }
                 };
@@ -197,6 +213,7 @@ impl Catalog {
         Ok(Catalog {
             tables,
             skipped_rows,
+            unsupported_rows,
             truncated: walk.truncated,
         })
     }
@@ -337,6 +354,14 @@ impl SqliteDb {
     /// that wants to know the scan wasn't perfectly clean.
     pub fn schema_rows_skipped(&self) -> usize {
         self.catalog.skipped_rows
+    }
+
+    /// Damage to `sqlite_schema` itself: rows that could not be read, or a walk that
+    /// stopped early, so whole tables may be missing. Unlike
+    /// [`Self::schema_rows_skipped`], tables this crate merely does not read don't count.
+    pub fn schema_scan_incomplete(&self) -> Option<IncompleteScan> {
+        let damaged = self.catalog.skipped_rows - self.catalog.unsupported_rows;
+        IncompleteScan::from_counts(damaged as u64, self.catalog.truncated)
     }
 
     /// Get a table by name (case-insensitive).

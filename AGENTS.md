@@ -167,6 +167,11 @@ Follow `browser_history.rs` + `parser.rs` as the template (per ROADMAP.md,
   plus a `forensic_rs::debug!`/`warn!` log over a bare silent `continue`, so
   a caller and an examiner both have a way to tell a clean scan from one
   that quietly dropped rows.
+- **Lost data reaches the output, not only the log.** A cursor reports it through
+  `ForensicRows::incomplete_scan`; a typed reader returns it in `TableScan::incomplete`
+  (`scan_*`, never `read_*`, inside a parser); the parser puts `TableScan::errors` in its record
+  stream. Schema damage is pushed by `open_database`. Test fixtures with each kind of damage are
+  in `src/test_db.rs`.
 - **`BrowserHistoryParserFactory::open` never silently drops a discovered
   file.** A file that fails to open/parse, or fails schema validation, is
   either logged (schema mismatch — legitimately not our data) or reported
