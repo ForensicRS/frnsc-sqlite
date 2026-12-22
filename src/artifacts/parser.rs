@@ -420,6 +420,33 @@ mod tests {
         );
     }
 
+    /// Collections hold empty folders where a file was not copied: there is no database there,
+    /// so nothing was lost by not reading one.
+    #[test]
+    fn an_empty_folder_named_like_the_database_is_absent_not_an_error() {
+        let root = std::env::temp_dir().join(format!("frnsc-sqlite-empty-{}", std::process::id()));
+        let folder = root.join(CHROME);
+        std::fs::create_dir_all(&folder).unwrap();
+        let fs: Arc<dyn FileSystem> = Arc::new(ChRootFileSystem::new(
+            root.to_str().unwrap(),
+            Arc::new(StdVirtualFS::new()),
+        ));
+        let by_location = run(TriageSources::builder().vfs(Arc::clone(&fs)).catalog(catalog()).build());
+        let by_glob = run(TriageSources::builder().vfs(fs).build());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(errors(&by_location), Vec::<String>::new());
+        assert_eq!(errors(&by_glob), Vec::<String>::new());
+    }
+
+    /// A folder with something in it where a database should be is not explained by a missing
+    /// copy: it is still reported.
+    #[test]
+    fn a_folder_with_content_named_like_the_database_is_still_an_error() {
+        let fs = InMemoryVirtualFileSystem::new().with_file(format!("{CHROME}/inside"), vec![1u8; 32]);
+        let items = run(TriageSources::builder().vfs(Arc::new(fs)).build());
+        assert!(!errors(&items).is_empty());
+    }
+
     #[test]
     fn without_a_catalog_the_crate_s_own_globs_still_find_it() {
         let items = run(TriageSources::builder().vfs(load_vfs()).build());

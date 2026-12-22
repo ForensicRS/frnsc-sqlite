@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An empty folder where a database file is expected (a collector that could not copy the file
+  often leaves one) is treated as absent. It was an `IsADirectory` error, which a run counted as
+  lost data.
+
 ### Added
 
 - An incomplete scan is now visible to whoever reads through `ForensicDb`: `SqliteDb` cursors

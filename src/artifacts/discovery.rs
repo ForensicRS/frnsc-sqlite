@@ -59,6 +59,7 @@ pub(crate) fn discover(
         }
         found.sort();
         found.dedup();
+        found.retain(|path| !is_empty_folder(fs, path.as_path(), who));
         return Ok(Discovered {
             files: found
                 .into_iter()
@@ -92,6 +93,7 @@ pub(crate) fn discover(
                 companions.iter().any(|c| n.ends_with(c))
             })
         })
+        .filter(|f| !is_empty_folder(fs, f.path.as_path(), who))
         .filter_map(|f| {
             let definition = definitions.iter().copied().find(|d| *d == &*f.definition)?;
             Some(DiscoveredDb {
@@ -103,6 +105,17 @@ pub(crate) fn discover(
         })
         .collect();
     Ok(Discovered { files, errors })
+}
+
+/// An empty folder where a database is expected holds no database: a collector that could not
+/// copy a file often leaves one. A folder that holds anything, or that can't be listed, is kept,
+/// so opening it reports it.
+fn is_empty_folder(fs: &dyn FileSystem, path: &FPath, who: &str) -> bool {
+    let empty = fs.read_dir(path).is_ok_and(|mut entries| entries.next().is_none());
+    if empty {
+        forensic_rs::debug!("{who}: '{path}' is an empty folder, not a database: absent");
+    }
+    empty
 }
 
 /// Whether `file` starts with the SQLite 3 header.
